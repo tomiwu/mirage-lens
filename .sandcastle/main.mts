@@ -15,7 +15,7 @@ import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CLAUDE_LIMIT, NET_BACKOFF_SECONDS, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -207,6 +207,8 @@ function nextIssue(open: Issue[], merged: Set<number>): Issue | undefined {
   return ready.find((i) => sh("gh", ["issue", "view", String(i.number), "--json", "state", "--jq", ".state"]) === "OPEN");
 }
 
+type Outcome = boolean | "waiting";
+
 // ---------- agent phases ----------
 type RunOptions = Omit<Parameters<sandcastle.Sandbox["run"]>[0], "agent">;
 
@@ -273,6 +275,59 @@ async function runChecks(sandbox: sandcastle.Sandbox): Promise<{ ok: boolean; lo
     ok = r.exitCode === 0;
   }
   return { ok, log };
+}
+
+// ---------- reviewer approval and the ready-for-merge label ----------
+// Merge rule (blueprint v0.3): squash-merge only when all required checks are green AND the PR has the
+// label ready-for-merge. The loop adds the label only after the Opus reviewer writes "REVIEW: APPROVED".
+// The approval is stored with the branch head SHA. A later commit on the branch makes it stale.
+const APPROVALS_FILE = join(dirname(STATUS_FILE), `${PROJECT}-review-approvals.json`);
+interface Approval { verdict: "approved" | "changes" | "none"; sha: string }
+function readApprovals(): Record<string, Approval> {
+  try {
+    return JSON.parse(readFileSync(APPROVALS_FILE, "utf8")) as Record<string, Approval>;
+  } catch {
+    return {};
+  }
+}
+function saveApproval(branch: string, a: Approval): void {
+  const all = readApprovals();
+  all[branch] = a;
+  writeFileSync(`${APPROVALS_FILE}.new`, JSON.stringify(all, null, 1));
+  renameSync(`${APPROVALS_FILE}.new`, APPROVALS_FILE);
+}
+function branchHead(branch: string): string {
+  return tryRun("git", ["rev-parse", branch]).out;
+}
+function reviewerLog(branch: string): string {
+  try {
+    const dir = ".sandcastle/logs";
+    const f = readdirSync(dir).filter((n) => n.startsWith(`${branch.replace(/\//g, "-")}-`) && n.endsWith("-reviewer.log"))
+      .map((n) => join(dir, n)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    return f ? readFileSync(f, "utf8") : "";
+  } catch {
+    return "";
+  }
+}
+function recordReview(branch: string): void {
+  const verdict = reviewVerdict(reviewerLog(branch));
+  saveApproval(branch, { verdict, sha: branchHead(branch) });
+  console.log(`Reviewer verdict for ${branch}: ${verdict}.`);
+}
+function reviewApproved(branch: string, headSha: string): boolean {
+  const a = readApprovals()[branch];
+  return !!a && a.verdict === "approved" && a.sha === headSha;
+}
+const prLabels = (url: string): string[] =>
+  (JSON.parse(sh("gh", ["pr", "view", url, "--json", "labels", "--jq", "[.labels[].name]"])) as string[]);
+function ensureReadyLabel(branch: string, url: string, headSha: string): void {
+  if (prLabels(url).includes(READY_LABEL)) return;
+  if (!reviewApproved(branch, headSha)) {
+    console.log(`No approval of the Opus reviewer for ${headSha.slice(0, 8)} on ${branch}. Do not add ${READY_LABEL}.`);
+    return;
+  }
+  const r = tryRun("gh", ["pr", "edit", url, "--add-label", READY_LABEL]);
+  console.log(r.ok ? `Added the label ${READY_LABEL} to ${url}: the Opus reviewer approved.` : `Cannot add ${READY_LABEL}: ${r.out.slice(0, 160)}`);
 }
 
 // ---------- GitHub gate on the exact head SHA ----------
@@ -380,6 +435,8 @@ const hooks = { sandbox: { onSandboxReady: [{ command: "cargo fetch --locked || 
 async function main(): Promise<void> {
   assertOneWorker();
   const merged = new Set<number>();
+  // PRs with green CI but no ready-for-merge label. Skipped until the label appears (checked again after each idle poll).
+  const waiting = new Set<number>();
   let idlePosted = false;
   let done = 0;
   console.log(`Loop ${PROJECT} starts. Repo ${REPO}. Max iterations ${MAX_ITERATIONS}. Workers 1.`);
@@ -388,12 +445,13 @@ async function main(): Promise<void> {
     await retry("git pull", () => sh("git", ["pull", "--rebase", "origin", "main"]));
     const open = await retry("issue list", listOpen);
     refreshBlockedLabels(open);
-    const issue = nextIssue(open, merged);
+    const issue = nextIssue(open, new Set([...merged, ...waiting]));
     if (!issue) {
       currentIssue = null;
       if (openSandcastleCount(open) === 0) { saveStatus("done", "no open Sandcastle issue", undefined, true); await postEvent("done"); return; }
       if (!idlePosted) { idlePosted = true; await postEvent("loop_idle"); }
-      saveStatus("idle", "all open issues are blocked or failed", undefined, true);
+      saveStatus("idle", waiting.size ? `waiting for the ${READY_LABEL} label on ${waiting.size} PR(s)` : "all open issues are blocked or failed", undefined, true);
+      waiting.clear(); // Look again after the poll: a person can add the label.
       await sleepUntil(Date.now() + IDLE_POLL_MINUTES * 60_000, 15_000);
       continue;
     }
@@ -403,12 +461,13 @@ async function main(): Promise<void> {
     console.log(`\n=== Iteration ${done}/${MAX_ITERATIONS}: issue #${issue.number} ${issue.title} ===\n`);
     saveStatus("pick", `issue #${issue.number}`, undefined, true);
     const ok = await handleIssue(issue);
-    if (ok) merged.add(issue.number);
+    if (ok === "waiting") waiting.add(issue.number);
+    else if (ok) merged.add(issue.number);
   }
   await postEvent("done");
 }
 
-async function handleIssue(issue: Issue): Promise<boolean> {
+async function handleIssue(issue: Issue): Promise<Outcome> {
   const existing = JSON.parse(sh("gh", ["pr", "list", "--state", "open", "--json", "url,headRefName"]))
     .find((p: { headRefName: string }) => p.headRefName.startsWith(`sandcastle/issue-${issue.number}-`)) as { url: string; headRefName: string } | undefined;
   const branch = existing?.headRefName ?? `sandcastle/issue-${issue.number}-${Date.now()}`;
@@ -436,6 +495,7 @@ async function implement(issue: Issue, branch: string, args: Record<string, stri
     const impl = await runPhase(sandbox, { name: "implementer", maxIterations: 1, promptFile: "./.sandcastle/implement-prompt.md", promptArgs: args });
     if (!impl.commits.length) { console.log(`No commits for #${issue.number}.`); return false; }
     await runPhase(sandbox, { name: "reviewer", maxIterations: 1, promptFile: "./.sandcastle/review-prompt.md", promptArgs: args });
+    recordReview(branch);
     for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
       saveStatus("checks", `issue #${issue.number}, attempt ${attempt}`, undefined, true);
       const result = await runChecks(sandbox);
@@ -452,11 +512,17 @@ async function implement(issue: Issue, branch: string, args: Record<string, stri
   }
 }
 
-async function gateAndMerge(issue: Issue, branch: string, url: string, args: Record<string, string>): Promise<boolean> {
+async function gateAndMerge(issue: Issue, branch: string, url: string, args: Record<string, string>): Promise<Outcome> {
   for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
     const sha = prHead(url);
     const gate = await waitForGate(sha);
     if (gate.state === "success") {
+      // The label is added only after the Opus reviewer approved this exact head. Then the label is read again right before the merge.
+      ensureReadyLabel(branch, url, sha);
+      if (!mergeAllowed(true, prLabels(url))) {
+        console.log(`CI is green on ${url}, but the PR has no ${READY_LABEL} label. Do not merge. Wait for the label.`);
+        return "waiting";
+      }
       const merge = tryRun("gh", ["pr", "merge", url, "--squash", "--delete-branch", "--match-head-commit", sha]);
       console.log(merge.ok ? `Merged ${url}.` : `Merge failed: ${merge.out.slice(0, 300)}`);
       if (!merge.ok) continue; // The head changed or main moved: check again on the new head SHA.

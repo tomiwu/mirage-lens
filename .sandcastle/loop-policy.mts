@@ -295,3 +295,25 @@ export function classifyCiFailure(failed: FailedCheck[], rerunsSoFar: number): "
 export function runIdOf(detailsUrl: string): string | undefined {
   return /\/actions\/runs\/(\d+)/.exec(detailsUrl)?.[1];
 }
+
+/** The PR label that allows the squash merge. The loop adds it only after the Opus reviewer approves. */
+export const READY_LABEL = "ready-for-merge";
+
+export type ReviewVerdict = "approved" | "changes" | "none";
+
+/**
+ * The verdict of the reviewer: the LAST line of the form `REVIEW: APPROVED` or `REVIEW: CHANGES_REQUESTED`.
+ * No such line means "none", which is not an approval.
+ */
+export function reviewVerdict(log: string): ReviewVerdict {
+  let last: ReviewVerdict = "none";
+  for (const m of log.matchAll(/^[ \t>*_`]*REVIEW:\s*(APPROVED|CHANGES_REQUESTED)\b/gim)) {
+    last = m[1].toUpperCase() === "APPROVED" ? "approved" : "changes";
+  }
+  return last;
+}
+
+/** The squash merge needs green required checks and the ready-for-merge label on the PR. */
+export function mergeAllowed(ciGreen: boolean, labels: readonly string[]): boolean {
+  return ciGreen && labels.includes(READY_LABEL);
+}
