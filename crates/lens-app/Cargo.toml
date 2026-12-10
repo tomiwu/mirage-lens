@@ -1,0 +1,21 @@
+[package]
+name = "lens-app"
+description = "App state and task panel of mirage-lens. No window code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui.workspace = true
+lens-core.workspace = true
+lens-pipeline.workspace = true
+
+[dev-dependencies]
+egui = { workspace = true, features = ["default_fonts"] }
+egui_kittest.workspace = true
