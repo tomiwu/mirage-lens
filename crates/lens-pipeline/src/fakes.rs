@@ -1,10 +1,17 @@
-//! Fakes for tests: a settable clock, a scripted source and generated frames.
+//! Fakes for tests: a settable clock, a scripted source, a scripted model and generated frames.
 
 use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
+
+use lens_core::task::TaskRequest;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::Clock;
 use crate::frame::Frame;
+use crate::infer::{InferError, Inferer};
 use crate::source::{FrameSource, SourceError};
 
 /// Clock that tests set by hand.
@@ -59,6 +66,117 @@ impl FrameSource for FakeSource {
     }
 }
 
+/// Record of the calls to a `FakeInferer`. Clones share the same record.
+#[derive(Debug, Clone, Default)]
+pub struct CallLog {
+    calls: Arc<Mutex<Vec<(ThreadId, u64)>>>,
+}
+
+impl CallLog {
+    fn guard(&self) -> MutexGuard<'_, Vec<(ThreadId, u64)>> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record(&self, frame_id: u64) {
+        self.guard().push((thread::current().id(), frame_id));
+    }
+
+    /// The thread id of each call, in order.
+    pub fn thread_ids(&self) -> Vec<ThreadId> {
+        self.guard().iter().map(|(thread, _)| *thread).collect()
+    }
+
+    /// The frame id of each call, in order.
+    pub fn frame_ids(&self) -> Vec<u64> {
+        self.guard().iter().map(|(_, frame)| *frame).collect()
+    }
+}
+
+/// A gate that holds each call of a `FakeInferer` until the test lets it go.
+#[derive(Debug)]
+struct Gate {
+    entered: Sender<u64>,
+    release: Receiver<()>,
+}
+
+/// How long a gated call waits for the test to release it.
+const GATE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Model that returns scripted raw outputs in order and cycles at the end.
+///
+/// Each call records the thread id, moves a `FakeClock` forward, and may wait at a gate.
+#[derive(Debug)]
+pub struct FakeInferer {
+    script: Vec<Result<String, InferError>>,
+    next: usize,
+    clock: Arc<FakeClock>,
+    ms_per_call: u64,
+    log: CallLog,
+    gate: Option<Gate>,
+}
+
+impl FakeInferer {
+    /// Make a fake. Each call advances `clock` by `ms_per_call`.
+    pub fn new(
+        script: Vec<Result<String, InferError>>,
+        clock: Arc<FakeClock>,
+        ms_per_call: u64,
+    ) -> Self {
+        Self {
+            script,
+            next: 0,
+            clock,
+            ms_per_call,
+            log: CallLog::default(),
+            gate: None,
+        }
+    }
+
+    /// Make a fake whose every call returns the same raw output.
+    pub fn repeating(raw: &str, clock: Arc<FakeClock>, ms_per_call: u64) -> Self {
+        Self::new(vec![Ok(raw.to_string())], clock, ms_per_call)
+    }
+
+    /// Hold each call at a gate. A call sends its frame id on `entered`. Then it waits for a
+    /// message on `release`.
+    #[must_use]
+    pub fn gated(mut self, entered: Sender<u64>, release: Receiver<()>) -> Self {
+        self.gate = Some(Gate { entered, release });
+        self
+    }
+
+    /// The record of the calls. It stays valid after the fake moves to another thread.
+    pub fn log(&self) -> CallLog {
+        self.log.clone()
+    }
+
+    fn wait_at_gate(&self, frame_id: u64) {
+        if let Some(gate) = &self.gate {
+            // A closed channel or a timeout ends the wait. The test then fails on its checks.
+            let _ = gate.entered.send(frame_id);
+            let _ = gate.release.recv_timeout(GATE_LIMIT);
+        }
+    }
+
+    fn next_scripted(&mut self) -> Result<String, InferError> {
+        let index = self.next.checked_rem(self.script.len()).unwrap_or(0);
+        self.next = self.next.wrapping_add(1);
+        self.script
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| Err(InferError::Engine("empty script".to_string())))
+    }
+}
+
+impl Inferer for FakeInferer {
+    fn infer(&mut self, frame: &Frame, _request: &TaskRequest) -> Result<String, InferError> {
+        self.log.record(frame.id);
+        self.wait_at_gate(frame.id);
+        self.clock.advance(self.ms_per_call);
+        self.next_scripted()
+    }
+}
+
 /// Colour of the pixel at (`x`, `y`). Red is a horizontal gradient. Green is a vertical one.
 /// Blue is a bar that moves right by 4 pixels with each frame id.
 fn pixel(id: u64, x: u32, y: u32, width: u32, height: u32) -> [u8; 3] {
@@ -93,6 +211,51 @@ pub fn generated_frame(id: u64, width: u32, height: u32) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call(fake: &mut FakeInferer, id: u64) -> Result<String, InferError> {
+        fake.infer(&generated_frame(id, 1, 1), &TaskRequest::default())
+    }
+
+    #[test]
+    fn fake_inferer_cycles_through_its_script_and_advances_the_clock() {
+        let clock = Arc::new(FakeClock::new(5));
+        let script = vec![Ok("a".to_string()), Err(InferError::NotReady)];
+        let mut fake = FakeInferer::new(script, Arc::clone(&clock), 7);
+        assert_eq!(call(&mut fake, 1), Ok("a".to_string()));
+        assert_eq!(call(&mut fake, 2), Err(InferError::NotReady));
+        assert_eq!(call(&mut fake, 3), Ok("a".to_string()));
+        assert_eq!(clock.now_ms(), 5 + 3 * 7);
+    }
+
+    #[test]
+    fn fake_inferer_with_empty_script_returns_an_engine_error() {
+        let mut fake = FakeInferer::new(Vec::new(), Arc::new(FakeClock::new(0)), 1);
+        assert_eq!(
+            call(&mut fake, 1),
+            Err(InferError::Engine("empty script".to_string()))
+        );
+    }
+
+    #[test]
+    fn fake_inferer_logs_thread_and_frame_of_each_call() {
+        let mut fake = FakeInferer::repeating("{}", Arc::new(FakeClock::new(0)), 1);
+        let log = fake.log();
+        assert_eq!(call(&mut fake, 4), Ok("{}".to_string()));
+        assert_eq!(call(&mut fake, 9), Ok("{}".to_string()));
+        assert_eq!(log.frame_ids(), vec![4, 9]);
+        assert_eq!(log.thread_ids(), vec![thread::current().id(); 2]);
+    }
+
+    #[test]
+    fn fake_inferer_gate_reports_entry_and_waits_for_release() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        release_tx.send(()).unwrap();
+        let mut fake = FakeInferer::repeating("{}", Arc::new(FakeClock::new(0)), 1)
+            .gated(entered_tx, release_rx);
+        assert_eq!(call(&mut fake, 3), Ok("{}".to_string()));
+        assert_eq!(entered_rx.try_recv(), Ok(3));
+    }
 
     #[test]
     fn fake_clock_can_be_set_and_advanced() {

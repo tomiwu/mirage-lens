@@ -1,6 +1,6 @@
 [package]
 name = "lens-pipeline"
-description = "Frame pipeline of mirage-lens: Frame, newest-wins slot, clock, FrameSource and fakes."
+description = "Frame pipeline of mirage-lens: Frame, newest-wins slot, clock, FrameSource, Inferer, inference worker and fakes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,4 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+lens-core.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
