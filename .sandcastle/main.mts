@@ -1,0 +1,416 @@
+// mirage-lens Sandcastle loop (GATE=github): implement -> review -> local checks -> PR -> GitHub gate -> merge.
+//
+// Per iteration the host does these steps:
+//   1. Pick the open issue with label "Sandcastle" that has no open "Blocked by #N" issue and no label
+//      loop-failed, needs-validation, hardware. Highest priority first, then the lowest number.
+//   2. Create a sandbox on the branch "sandcastle/issue-<N>-<time>". Run implementer, then reviewer.
+//   3. Run the commands of .sandcastle/checks.json in the sandbox. A failure goes to the fixer (3 tries).
+//   4. Push, open a PR, wait for the required GitHub checks on the exact head SHA.
+//   5. Squash-merge with --match-head-commit. Never an admin override. Close the issue.
+// One worker only (LOOP_WORKERS=1). Idle polls do not count toward MAX_ITERATIONS.
+// Events go to LOOP_WEBHOOK_URL (host env, outside .sandcastle/.env). A failed POST never stops the loop.
+
+import * as sandcastle from "@ai-hero/sandcastle";
+import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { CLAUDE_LIMIT, effortFor, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { installRedactedConsole, redactLogDir } from "./redact.mts";
+
+installRedactedConsole();
+
+const PROJECT = process.env.PROJECT ?? "mirage-lens";
+const REPO = process.env.GH_REPO ?? "tomiwu/mirage-lens";
+process.env.GH_REPO = REPO;
+const STATUS_FILE = process.env.STATUS_FILE ?? `/workspace/${PROJECT}-state/${PROJECT}-loop.status.json`;
+const MAX_ITERATIONS = Number(process.env.MAX_ITERATIONS ?? "200");
+const MAX_FIX_ATTEMPTS = Number(process.env.MAX_FIX_ATTEMPTS ?? "3");
+const IDLE_POLL_MINUTES = Number(process.env.IDLE_POLL_MINUTES ?? "10");
+const PHASE_IDLE_SECONDS = Number(process.env.PHASE_IDLE_SECONDS ?? "1200");
+const CI_WAIT_MINUTES = Number(process.env.CI_WAIT_MINUTES ?? "30");
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
+const REVIEW_MODEL = process.env.REVIEW_MODEL ?? "opus";
+const LIMIT_PAUSE_MINUTES = Number(process.env.LIMIT_PAUSE_MINUTES ?? "30");
+const REQUIRED_CHECKS = (process.env.REQUIRED_CHECKS ?? "fmt,clippy,test,crap,linux-core").split(",");
+const LABEL = "Sandcastle";
+const SKIP_LABELS = new Set(["loop-failed", "needs-validation", "hardware"]);
+const WEBHOOK_URL = process.env.LOOP_WEBHOOK_URL ?? "";
+const WEBHOOK_KEY = process.env.LOOP_WEBHOOK_KEY ?? "";
+const BILLING = /billing|spending limit|payment|plan|quota|minutes/i;
+
+// ---------- one worker only ----------
+function assertOneWorker(): void {
+  const workers = Number(process.env.LOOP_WORKERS ?? "1");
+  if (workers === 1) return;
+  const policy = existsSync(".sandcastle/loop-policy.json")
+    ? JSON.parse(readFileSync(".sandcastle/loop-policy.json", "utf8"))
+    : {};
+  const rule = policy.ownerWorkersRule as { date?: string; workers?: number } | undefined;
+  if (!rule?.date || rule.workers !== workers) {
+    throw new Error(`LOOP_WORKERS=${workers} refused: no dated owner rule in .sandcastle/loop-policy.json`);
+  }
+}
+
+function sh(cmd: string, args: string[], input?: string): string {
+  return execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], input }).trim();
+}
+function tryRun(cmd: string, args: string[]): { ok: boolean; out: string } {
+  const r = spawnSync(cmd, args, { encoding: "utf8" });
+  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+}
+async function retry<T>(what: string, fn: () => T, tries = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return fn();
+    } catch (e) {
+      if (i >= tries) throw e;
+      console.log(`${what} failed (try ${i}): ${`${e}`.slice(0, 160)}. Retry.`);
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** i));
+    }
+  }
+}
+
+// ---------- status, progress, events ----------
+let currentIssue: number | null = null;
+let lastProgressAt = new Date().toISOString();
+function saveStatus(phase: string, note: string, startedAt = new Date().toISOString(), progress = false): void {
+  if (progress) lastProgressAt = new Date().toISOString();
+  writeStatus(STATUS_FILE, {
+    phase,
+    model: CLAUDE_MODEL,
+    agent: "Claude Code",
+    issue: currentIssue,
+    startedAt,
+    lastOutputAt: lastProgressAt,
+    last_progress_at: lastProgressAt,
+    pid: process.pid,
+    note,
+  });
+}
+
+type LoopEvent = "pr_opened" | "ci_failed" | "loop_idle" | "loop_crashed" | "done";
+async function postEvent(event: LoopEvent, extra: { issue?: number; pr?: string } = {}): Promise<void> {
+  if (!WEBHOOK_URL || !WEBHOOK_KEY) {
+    console.log(`Webhook values are missing. Event ${event} is not sent.`);
+    return;
+  }
+  try {
+    const res = await fetch(WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${WEBHOOK_KEY}` },
+      body: JSON.stringify({ source: "sandcastle-loop", project: PROJECT, event, ...extra, at: new Date().toISOString() }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    console.log(`Event ${event} sent: HTTP ${res.status}.`);
+  } catch (e) {
+    console.log(`Event ${event} not sent: ${`${e}`.slice(0, 200)}`);
+  }
+}
+
+// ---------- logs ----------
+function newestLog(name?: string): string | undefined {
+  try {
+    const dir = ".sandcastle/logs";
+    return readdirSync(dir)
+      .filter((f) => name && f.endsWith(`-${name}.log`))
+      .map((f) => join(dir, f))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  } catch {
+    return undefined;
+  }
+}
+const logTail = (name?: string): string => {
+  const f = newestLog(name);
+  try {
+    return f ? readFileSync(f, "utf8").slice(-4000) : "";
+  } catch {
+    return "";
+  }
+};
+
+// ---------- issues ----------
+interface Issue { number: number; title: string; body: string; labels: { name: string }[] }
+const PRIORITY: Record<string, number> = { "priority: critical": 0, "priority: high": 1, "priority: medium": 2, "priority: low": 3 };
+const priority = (i: Issue): number => {
+  const v = i.labels.map((l) => PRIORITY[l.name]).filter((p) => p !== undefined);
+  return v.length ? Math.min(...v) : PRIORITY["priority: medium"];
+};
+const blockersOf = (body: string): number[] =>
+  [...body.matchAll(/Blocked by\s+((?:#\d+[\s,and]*)+)/gi)].flatMap((m) => [...m[1].matchAll(/#(\d+)/g)].map((n) => Number(n[1])));
+
+function listOpen(): Issue[] {
+  return JSON.parse(sh("gh", ["issue", "list", "--state", "open", "--limit", "200", "--json", "number,title,body,labels"]));
+}
+
+// Remove a stale `blocked` label when every blocker is closed.
+function refreshBlockedLabels(open: Issue[]): void {
+  const openNumbers = new Set(open.map((i) => i.number));
+  for (const issue of open.filter((i) => i.labels.some((l) => l.name === "blocked"))) {
+    if (blockersOf(issue.body).every((b) => !openNumbers.has(b))) {
+      tryRun("gh", ["issue", "edit", String(issue.number), "--remove-label", "blocked"]);
+    }
+  }
+}
+
+function openSandcastleCount(open: Issue[]): number {
+  return open.filter((i) => i.labels.some((l) => l.name === LABEL) && !i.labels.some((l) => SKIP_LABELS.has(l.name))).length;
+}
+
+function nextIssue(open: Issue[], merged: Set<number>): Issue | undefined {
+  const openNumbers = new Set(open.map((i) => i.number).filter((n) => !merged.has(n)));
+  const ready = open.filter(
+    (i) =>
+      !merged.has(i.number) &&
+      i.labels.some((l) => l.name === LABEL) &&
+      !i.labels.some((l) => SKIP_LABELS.has(l.name)) &&
+      blockersOf(i.body).every((b) => !openNumbers.has(b)),
+  );
+  ready.sort((a, b) => priority(a) - priority(b) || a.number - b.number);
+  return ready.find((i) => sh("gh", ["issue", "view", String(i.number), "--json", "state", "--jq", ".state"]) === "OPEN");
+}
+
+// ---------- agent phases ----------
+type RunOptions = Omit<Parameters<sandcastle.Sandbox["run"]>[0], "agent">;
+
+// Run one agent phase. A Claude limit pauses until the reset time (wall clock), then retries the phase.
+async function runPhase(sandbox: sandcastle.Sandbox, options: RunOptions, checkLog = ""): Promise<Awaited<ReturnType<sandcastle.Sandbox["run"]>>> {
+  const name = options.name ?? "phase";
+  const phase = phaseOfName(name, checkLog);
+  const model = name === "reviewer" ? REVIEW_MODEL : CLAUDE_MODEL;
+  for (let attempt = 1; ; attempt++) {
+    const startedAt = new Date().toISOString();
+    console.log(`Phase ${name}: Claude Code (${model}), effort ${effortFor(phase)}, attempt ${attempt}.`);
+    saveStatus(name, `Claude Code (${model})`, startedAt, true);
+    let seenSize = -1;
+    const beat = setInterval(() => {
+      const f = newestLog(name);
+      try {
+        const size = f ? statSync(f).size : 0;
+        if (size !== seenSize) { seenSize = size; saveStatus(name, `Claude Code (${model})`, startedAt, true); }
+        else saveStatus(name, `Claude Code (${model})`, startedAt, false);
+      } catch { /* next beat */ }
+    }, 30_000);
+    let failure = "";
+    try {
+      const result = await sandbox.run({
+        idleTimeoutSeconds: PHASE_IDLE_SECONDS,
+        ...options,
+        agent: sandcastle.claudeCode(model, { effort: effortFor(phase) }),
+      });
+      if (result.commits.length || !CLAUDE_LIMIT.test(logTail(name))) return result;
+      failure = logTail(name);
+    } catch (error) {
+      failure = `${error} ${logTail(name).slice(-600)}`;
+      if (!CLAUDE_LIMIT.test(failure)) throw error;
+    } finally {
+      clearInterval(beat);
+      redactLogDir(".sandcastle/logs");
+    }
+    const wait = limitWait(failure, Date.now(), LIMIT_PAUSE_MINUTES);
+    console.log(`Claude limit. Pause until ${new Date(wait.untilMs).toISOString()} (${wait.reason}).`);
+    saveStatus("limit-pause", `until ${new Date(wait.untilMs).toISOString()}: ${wait.reason}`, new Date().toISOString(), true);
+    // A planned pause is progress: the health routine must not wake anyone.
+    const keepAlive = setInterval(() => saveStatus("limit-pause", `until ${new Date(wait.untilMs).toISOString()}`, startedAt, true), 60_000);
+    try { await sleepUntil(wait.untilMs); } finally { clearInterval(keepAlive); }
+  }
+}
+
+// ---------- checks ----------
+interface ChecksFile { setup?: string; checks: [string, string][] }
+const checksFile = (): ChecksFile => JSON.parse(readFileSync(".sandcastle/checks.json", "utf8"));
+
+async function runChecks(sandbox: sandcastle.Sandbox): Promise<{ ok: boolean; log: string }> {
+  const cfg = checksFile();
+  let log = "";
+  let ok = true;
+  if (cfg.setup) {
+    const setup = await sandbox.exec(`${cfg.setup} > /tmp/setup.log 2>&1; rc=$?; tail -n 60 /tmp/setup.log; exit $rc`);
+    log += `## setup: ${cfg.setup}\n${setup.stdout}\n`;
+    ok = setup.exitCode === 0;
+  }
+  for (const [name, cmd] of cfg.checks) {
+    if (!ok) break;
+    const r = await sandbox.exec(`${cmd} > /tmp/check.log 2>&1; rc=$?; tail -n 200 /tmp/check.log; exit $rc`);
+    log += `## ${name}: ${cmd}\n${r.stdout}\n`;
+    ok = r.exitCode === 0;
+  }
+  return { ok, log };
+}
+
+// ---------- GitHub gate on the exact head SHA ----------
+interface CheckRun { name: string; status: string; conclusion: string | null; id: number }
+function checkRuns(sha: string): CheckRun[] {
+  const raw = sh("gh", ["api", `repos/${REPO}/commits/${sha}/check-runs?per_page=100`, "--jq",
+    "[.check_runs[] | {name, status, conclusion, id}]"]);
+  return JSON.parse(raw) as CheckRun[];
+}
+function annotationsText(sha: string): string {
+  return checkRuns(sha).map((r) => tryRun("gh", ["api", `repos/${REPO}/check-runs/${r.id}/annotations`, "--jq", ".[].message"]).out).join("\n").slice(0, 2000);
+}
+
+type Gate = { state: "success" } | { state: "failed"; names: string[]; log: string } | { state: "blocker"; why: string } | { state: "timeout" };
+async function waitForGate(sha: string): Promise<Gate> {
+  const deadline = Date.now() + CI_WAIT_MINUTES * 60_000;
+  const startedAt = Date.now();
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20_000));
+    saveStatus("ci-wait", `waiting for ${REQUIRED_CHECKS.join(",")} on ${sha.slice(0, 8)}`, new Date(startedAt).toISOString(), true);
+    const runs = await retry("check-runs", () => checkRuns(sha));
+    const latest = REQUIRED_CHECKS.map((n) => runs.filter((r) => r.name === n).sort((a, b) => b.id - a.id)[0]);
+    const failed = latest.filter((r) => r && r.status === "completed" && !["success", "skipped"].includes(`${r.conclusion}`));
+    if (failed.length) return { state: "failed", names: failed.map((r) => r.name), log: failedLog(failed, sha) };
+    if (latest.every((r) => r && r.status === "completed")) return { state: "success" };
+    // No job started after 5 minutes, or a billing/plan annotation: this is a blocker, not a code failure.
+    if (Date.now() - startedAt > 5 * 60_000 && latest.every((r) => !r)) return { state: "blocker", why: "no required job started" };
+    if (BILLING.test(annotationsText(sha)) && latest.some((r) => !r || r.status !== "completed")) {
+      if (Date.now() - startedAt > 2 * 60_000) return { state: "blocker", why: "billing or plan annotation" };
+    }
+  }
+  return { state: "timeout" };
+}
+function failedLog(runs: CheckRun[], sha: string): string {
+  return runs.map((r) => {
+    const raw = tryRun("gh", ["api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/${r.id}/logs`]).out;
+    const clean = raw.replace(/\x1b\[[0-9;]*m/g, "").split("\n");
+    return `## CI job ${r.name} (${sha.slice(0, 8)})\n${clean.slice(-150).join("\n")}`;
+  }).join("\n").slice(-12000);
+}
+
+const prHead = (url: string): string => sh("gh", ["pr", "view", url, "--json", "headRefOid", "--jq", ".headRefOid"]);
+
+const hooks = { sandbox: { onSandboxReady: [{ command: "cargo fetch --locked || true" }] } };
+
+// ---------- main loop ----------
+async function main(): Promise<void> {
+  assertOneWorker();
+  const merged = new Set<number>();
+  let idlePosted = false;
+  let done = 0;
+  console.log(`Loop ${PROJECT} starts. Repo ${REPO}. Max iterations ${MAX_ITERATIONS}. Workers 1.`);
+  while (done < MAX_ITERATIONS) {
+    sh("git", ["checkout", "main"]);
+    await retry("git pull", () => sh("git", ["pull", "--rebase", "origin", "main"]));
+    const open = await retry("issue list", listOpen);
+    refreshBlockedLabels(open);
+    const issue = nextIssue(open, merged);
+    if (!issue) {
+      currentIssue = null;
+      if (openSandcastleCount(open) === 0) { saveStatus("done", "no open Sandcastle issue", undefined, true); await postEvent("done"); return; }
+      if (!idlePosted) { idlePosted = true; await postEvent("loop_idle"); }
+      saveStatus("idle", "all open issues are blocked or failed", undefined, true);
+      await sleepUntil(Date.now() + IDLE_POLL_MINUTES * 60_000, 15_000);
+      continue;
+    }
+    idlePosted = false;
+    done++;
+    currentIssue = issue.number;
+    console.log(`\n=== Iteration ${done}/${MAX_ITERATIONS}: issue #${issue.number} ${issue.title} ===\n`);
+    saveStatus("pick", `issue #${issue.number}`, undefined, true);
+    const ok = await handleIssue(issue);
+    if (ok) merged.add(issue.number);
+  }
+  await postEvent("done");
+}
+
+async function handleIssue(issue: Issue): Promise<boolean> {
+  const existing = JSON.parse(sh("gh", ["pr", "list", "--state", "open", "--json", "url,headRefName"]))
+    .find((p: { headRefName: string }) => p.headRefName.startsWith(`sandcastle/issue-${issue.number}-`)) as { url: string; headRefName: string } | undefined;
+  const branch = existing?.headRefName ?? `sandcastle/issue-${issue.number}-${Date.now()}`;
+  const args = { PROJECT, ISSUE: String(issue.number), BRANCH: branch, TARGET_BRANCH: "main" };
+  let url = existing?.url ?? "";
+  if (existing) {
+    console.log(`Resume the open PR ${url}.`);
+    tryRun("git", ["fetch", "origin", branch]);
+    tryRun("git", ["branch", "-f", branch, `origin/${branch}`]);
+  } else {
+    const passed = await implement(issue, branch, args);
+    if (!passed) return failIssue(issue, branch, "local checks failed");
+    sh("git", ["push", "-u", "origin", branch]);
+    url = sh("gh", ["pr", "create", "--base", "main", "--head", branch, "--title", issue.title,
+      "--body", `This PR implements #${issue.number}.\n\n${sh("git", ["log", "--reverse", "--format=%B", `main..${branch}`]).slice(0, 6000)}\n\nCloses #${issue.number}`]);
+    console.log(`PR: ${url}`);
+    await postEvent("pr_opened", { issue: issue.number, pr: url });
+  }
+  return gateAndMerge(issue, branch, url, args);
+}
+
+async function implement(issue: Issue, branch: string, args: Record<string, string>): Promise<boolean> {
+  const sandbox = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
+  try {
+    const impl = await runPhase(sandbox, { name: "implementer", maxIterations: 1, promptFile: "./.sandcastle/implement-prompt.md", promptArgs: args });
+    if (!impl.commits.length) { console.log(`No commits for #${issue.number}.`); return false; }
+    await runPhase(sandbox, { name: "reviewer", maxIterations: 1, promptFile: "./.sandcastle/review-prompt.md", promptArgs: args });
+    for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
+      saveStatus("checks", `issue #${issue.number}, attempt ${attempt}`, undefined, true);
+      const result = await runChecks(sandbox);
+      if (result.ok) return true;
+      console.log(`Checks failed for #${issue.number} (attempt ${attempt}).`);
+      if (attempt === MAX_FIX_ATTEMPTS) return false;
+      await runPhase(sandbox, { name: `fixer-${attempt + 1}`, maxIterations: 1, promptFile: "./.sandcastle/fix-prompt.md",
+        promptArgs: { ...args, CHECK_LOG: result.log.slice(-12000) } }, result.log);
+    }
+    return false;
+  } finally {
+    await sandbox.close();
+    redactLogDir(".sandcastle/logs");
+  }
+}
+
+async function gateAndMerge(issue: Issue, branch: string, url: string, args: Record<string, string>): Promise<boolean> {
+  for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
+    const sha = prHead(url);
+    const gate = await waitForGate(sha);
+    if (gate.state === "success") {
+      const merge = tryRun("gh", ["pr", "merge", url, "--squash", "--delete-branch", "--match-head-commit", sha]);
+      console.log(merge.ok ? `Merged ${url}.` : `Merge failed: ${merge.out.slice(0, 300)}`);
+      if (!merge.ok) continue; // The head changed or main moved: check again on the new head SHA.
+      if (sh("gh", ["issue", "view", String(issue.number), "--json", "state", "--jq", ".state"]) !== "CLOSED") {
+        sh("gh", ["issue", "close", String(issue.number), "--comment", `Merged in ${url}.`]);
+      }
+      tryRun("git", ["branch", "-D", branch]);
+      return true;
+    }
+    if (gate.state === "blocker") {
+      // Do not spend a fixer try. Report a blocker and stop the loop.
+      console.log(`BLOCKER for ${url}: ${gate.why}.`);
+      await postEvent("ci_failed", { issue: issue.number, pr: url });
+      saveStatus("blocked", `${gate.why} on ${url}`, undefined, true);
+      throw new Error(`blocker: ${gate.why}`);
+    }
+    if (gate.state === "timeout") { console.log(`CI wait timed out for ${url}.`); continue; }
+    await postEvent("ci_failed", { issue: issue.number, pr: url });
+    if (attempt === MAX_FIX_ATTEMPTS) break;
+    console.log(`CI failed (${gate.names.join(", ")}). Run the CI fixer (attempt ${attempt + 1}).`);
+    tryRun("git", ["fetch", "origin", branch]);
+    tryRun("git", ["branch", "-f", branch, `origin/${branch}`]);
+    const box = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
+    try {
+      await runPhase(box, { name: `ci-fixer-${attempt + 1}`, maxIterations: 1, promptFile: "./.sandcastle/fix-prompt.md",
+        promptArgs: { ...args, CHECK_LOG: gate.log } }, gate.log);
+    } finally {
+      await box.close();
+      redactLogDir(".sandcastle/logs");
+    }
+    sh("git", ["push", "origin", branch]);
+  }
+  return failIssue(issue, branch, "the GitHub gate did not pass");
+}
+
+function failIssue(issue: Issue, branch: string, why: string): boolean {
+  console.log(`Issue #${issue.number} failed: ${why}.`);
+  tryRun("gh", ["issue", "edit", String(issue.number), "--add-label", "loop-failed"]);
+  tryRun("gh", ["issue", "comment", String(issue.number), "--body", `Sandcastle stopped on this issue: ${why}. Branch: \`${branch}\`. The label \`loop-failed\` keeps the loop away until a person removes it.`]);
+  tryRun("git", ["push", "origin", branch]);
+  return false;
+}
+
+try {
+  await main();
+  console.log("\nAll done.");
+} catch (error) {
+  console.log(`Loop crashed: ${`${error}`.slice(0, 500)}`);
+  saveStatus("crashed", `${error}`.slice(0, 200), undefined, false);
+  await postEvent("loop_crashed", currentIssue ? { issue: currentIssue } : {});
+  process.exitCode = 1;
+}

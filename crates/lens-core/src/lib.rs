@@ -1,0 +1,21 @@
+//! Pure types and logic of mirage-lens.
+//!
+//! This crate has no I/O, no threads and no platform code. It builds and tests on Linux and macOS.
+
+/// Name of this crate. The scaffold uses it to prove that the toolchain and the gates run.
+pub const CRATE_NAME: &str = "lens-core";
+
+/// Return the name of this crate.
+pub fn crate_name() -> &'static str {
+    CRATE_NAME
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crate_name_is_lens_core() {
+        assert_eq!(crate_name(), "lens-core");
+    }
+}

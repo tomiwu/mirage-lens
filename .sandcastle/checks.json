@@ -1,0 +1,6 @@
+{
+  "setup": "cargo fetch --locked",
+  "checks": [
+    ["precommit", "scripts/precommit.sh"]
+  ]
+}

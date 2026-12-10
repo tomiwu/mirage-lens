@@ -1,0 +1,43 @@
+# Sandcastle image for mirage-lens (Linux). It holds EVERY tool that scripts/precommit.sh and the
+# loop need: Rust 1.100 (rustfmt, clippy, llvm-tools), cargo-llvm-cov 0.9.4, cargo-crap 0.11.0, jq,
+# a C/C++ compiler and nasm (openh264 builds from source), git, gh and Claude Code.
+# The container is Linux. It cannot build lens-viewer (macOS GUI). precommit.sh skips it there.
+FROM docker.io/library/node:24.22.3-bookworm-slim
+
+RUN apt-get -o Acquire::Retries=5 update && apt-get install -y --no-install-recommends \
+  git curl jq ca-certificates build-essential pkg-config cmake nasm \
+  && rm -rf /var/lib/apt/lists/*
+
+# GitHub CLI
+RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+  | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+  > /etc/apt/sources.list.d/github-cli.list \
+  && apt-get -o Acquire::Retries=5 update && apt-get install -y --no-install-recommends gh \
+  && rm -rf /var/lib/apt/lists/*
+
+# Claude Code CLI (implementer and reviewer)
+ARG CLAUDE_CODE_VERSION=2.1.337
+RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && rm -rf /root/.npm
+
+# Rust. The channel matches rust-toolchain.toml (1.100). Tools are pinned.
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --default-toolchain 1.100 --profile minimal \
+  && rustup component add rustfmt clippy llvm-tools \
+  && cargo install --locked cargo-llvm-cov@0.9.4 cargo-crap@0.11.0 \
+  && rm -rf /usr/local/cargo/registry /usr/local/cargo/git \
+  && chmod -R a+rwX /usr/local/rustup /usr/local/cargo
+
+ARG AGENT_UID=1000
+ARG AGENT_GID=1000
+RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node \
+  && chmod -R a+rwX /home/agent && chmod 1777 /tmp
+USER ${AGENT_UID}:${AGENT_GID}
+WORKDIR /home/agent
+ENV HOME=/home/agent
+# Claude Code (and git) fetch over HTTPS. The sandbox has no SSH key.
+RUN git config --global url."https://github.com/".insteadOf "git@github.com:"
+# CACTUS_* is not needed here: the container never loads the engine or the weights.
+ENTRYPOINT ["sleep", "infinity"]

@@ -1,0 +1,12 @@
+[package]
+name = "lens-core"
+description = "Pure types and logic of mirage-lens: Mirage options, output parser, overlay model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

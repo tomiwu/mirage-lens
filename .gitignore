@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+lcov.info
+# Local config. It holds the camera URL and credentials. Never commit it.
+/lens.local.toml
+*.local.toml
+# Model and engine files are downloaded on the Mac. Never commit them.
+*.cact
+/engine/
+# Sandcastle loop
+.sandcastle/.env
+.sandcastle/logs/
+.sandcastle/worktrees/
+.sandcastle/context/
+.sandcastle/node_modules/
+node_modules/
+.DS_Store

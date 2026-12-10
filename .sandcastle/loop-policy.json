@@ -1,0 +1,1 @@
+{ "_comment": "Add ownerWorkersRule {date, workers} only when the owner sets a dated rule. Default: one worker." }
