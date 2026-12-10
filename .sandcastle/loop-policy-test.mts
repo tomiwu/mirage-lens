@@ -11,6 +11,7 @@ import {
   isCapacityOnly,
   runIdOf,
   mergeAllowed,
+  needsReReview,
   reviewVerdict,
   limitWait,
   nextAgentAfterStall,
@@ -221,6 +222,14 @@ check("verdict: a mention inside a sentence is none", reviewVerdict("I would wri
 check("merge: green and label", mergeAllowed(true, ["ready-for-merge"]));
 check("merge: green without label is refused", !mergeAllowed(true, ["Sandcastle"]));
 check("merge: label without green is refused", !mergeAllowed(false, ["ready-for-merge"]));
+
+check("re-review: no stored verdict", needsReReview(undefined, "abc"));
+check("re-review: verdict none for this head", needsReReview({ verdict: "none", sha: "abc" }, "abc"));
+check("re-review: stale verdict for an older head", needsReReview({ verdict: "approved", sha: "old" }, "abc"));
+check("re-review: approved for this head, no", !needsReReview({ verdict: "approved", sha: "abc" }, "abc"));
+check("re-review: changes for this head, no", !needsReReview({ verdict: "changes", sha: "abc" }, "abc"));
+
+check("re-review: only one re-review per head", !needsReReview({ verdict: "none", sha: "abc", rereviews: 1 }, "abc"));
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
