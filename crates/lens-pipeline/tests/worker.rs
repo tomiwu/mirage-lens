@@ -55,18 +55,19 @@ impl Rig {
         }
     }
 
-    /// Put one frame and wait for its detection.
-    fn detect(&self, id: u64) -> Detection {
-        self.frames.put(generated_frame(id, 2, 2));
+    /// Wait for the next detection.
+    fn next(&self) -> Detection {
         match self.results.take_timeout(LIMIT) {
             Take::Value(detection) => detection,
             other => panic!("no detection: {other:?}"),
         }
     }
-}
 
-fn fake(script: Vec<Result<String, InferError>>, clock: &Arc<FakeClock>) -> FakeInferer {
-    FakeInferer::new(script, Arc::clone(clock), 40)
+    /// Put one frame and wait for its detection.
+    fn detect(&self, id: u64) -> Detection {
+        self.frames.put(generated_frame(id, 2, 2));
+        self.next()
+    }
 }
 
 #[test]
@@ -107,14 +108,10 @@ fn newest_frame_wins_while_the_model_is_slow() {
     }
     release_tx.send(()).expect("release run 1");
     assert_eq!(entered_rx.recv_timeout(LIMIT).expect("run 2 starts"), 51);
+    // Run 1 put its result before run 2 started.
+    assert_eq!(rig.next().frame_id, 1);
     release_tx.send(()).expect("release run 2");
-
-    let first = rig.results.take_timeout(LIMIT);
-    let second = match first {
-        Take::Value(d) if d.frame_id == 1 => rig.results.take_timeout(LIMIT),
-        other => other,
-    };
-    assert!(matches!(second, Take::Value(ref d) if d.frame_id == 51));
+    assert_eq!(rig.next().frame_id, 51);
     assert_eq!(rig.handle.stats().frames_dropped, 49);
     assert_eq!(log.frame_ids(), vec![1, 51]);
     rig.handle.stop().expect("clean stop");
@@ -146,10 +143,8 @@ fn parse_error_and_engine_error_do_not_stop_the_worker() {
         Err(InferError::NotReady),
         Ok(fixture_output()),
     ];
-    let rig = Rig::start(Arc::clone(&clock), {
-        let inferer = fake(script, &clock);
-        move || Ok(inferer)
-    });
+    let inferer = FakeInferer::new(script, Arc::clone(&clock), 40);
+    let rig = Rig::start(clock, move || Ok(inferer));
     let parse = rig.detect(1).output.expect_err("parse error");
     assert!(parse.starts_with("invalid JSON"), "{parse}");
     assert_eq!(
@@ -246,5 +241,6 @@ fn stop_reports_a_panic_of_the_worker() {
     let rig = Rig::start(clock, || -> Result<FakeInferer, InferError> {
         panic!("factory panics on purpose")
     });
+    assert_eq!(rig.results.take_timeout(LIMIT), Take::Closed);
     assert_eq!(rig.handle.stop(), Err(WorkerError::Panicked));
 }

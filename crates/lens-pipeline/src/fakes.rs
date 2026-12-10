@@ -1,13 +1,15 @@
 //! Fakes for tests: a settable clock, a scripted source, a scripted model and generated frames.
 
 use std::collections::VecDeque;
+use std::iter::Cycle;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
+use std::vec::IntoIter;
 
 use lens_core::task::TaskRequest;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::Clock;
 use crate::frame::Frame;
@@ -107,8 +109,7 @@ const GATE_LIMIT: Duration = Duration::from_secs(5);
 /// Each call records the thread id, moves a `FakeClock` forward, and may wait at a gate.
 #[derive(Debug)]
 pub struct FakeInferer {
-    script: Vec<Result<String, InferError>>,
-    next: usize,
+    script: Cycle<IntoIter<Result<String, InferError>>>,
     clock: Arc<FakeClock>,
     ms_per_call: u64,
     log: CallLog,
@@ -123,8 +124,7 @@ impl FakeInferer {
         ms_per_call: u64,
     ) -> Self {
         Self {
-            script,
-            next: 0,
+            script: script.into_iter().cycle(),
             clock,
             ms_per_call,
             log: CallLog::default(),
@@ -159,11 +159,8 @@ impl FakeInferer {
     }
 
     fn next_scripted(&mut self) -> Result<String, InferError> {
-        let index = self.next.checked_rem(self.script.len()).unwrap_or(0);
-        self.next = self.next.wrapping_add(1);
         self.script
-            .get(index)
-            .cloned()
+            .next()
             .unwrap_or_else(|| Err(InferError::Engine("empty script".to_string())))
     }
 }

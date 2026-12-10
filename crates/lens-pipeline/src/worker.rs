@@ -72,12 +72,20 @@ pub enum WorkerError {
 }
 
 /// Everything that the worker thread shares with the rest of the program.
+///
+/// It closes the result slot when it drops. So the slot also closes when the worker panics.
 struct Shared {
     frames: Arc<Latest<Frame>>,
     results: Arc<Latest<Detection>>,
     request: RequestCell,
     clock: Arc<dyn Clock + Send + Sync>,
     counters: Arc<Counters>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.results.close();
+    }
 }
 
 fn parse_raw(raw: Result<String, InferError>) -> Result<Output, String> {
@@ -125,7 +133,6 @@ fn worker_main<I: Inferer>(
     if outcome.is_err() {
         shared.counters.record_failed_start();
     }
-    shared.results.close();
     outcome
 }
 
