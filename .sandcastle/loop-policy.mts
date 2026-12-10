@@ -317,3 +317,12 @@ export function reviewVerdict(log: string): ReviewVerdict {
 export function mergeAllowed(ciGreen: boolean, labels: readonly string[]): boolean {
   return ciGreen && labels.includes(READY_LABEL);
 }
+
+/**
+ * True when a green PR has no reviewer verdict for its head SHA, so the loop runs the Opus reviewer again.
+ * A stored verdict for another SHA is stale. A stored "changes" verdict is a verdict: no re-review.
+ */
+export function needsReReview(stored: { verdict: string; sha: string; rereviews?: number } | undefined, headSha: string): boolean {
+  if (!stored || stored.sha !== headSha) return true;
+  return stored.verdict === "none" && (stored.rereviews ?? 0) < 1;
+}

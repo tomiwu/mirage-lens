@@ -15,7 +15,7 @@ import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, needsReReview, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -282,7 +282,7 @@ async function runChecks(sandbox: sandcastle.Sandbox): Promise<{ ok: boolean; lo
 // label ready-for-merge. The loop adds the label only after the Opus reviewer writes "REVIEW: APPROVED".
 // The approval is stored with the branch head SHA. A later commit on the branch makes it stale.
 const APPROVALS_FILE = join(dirname(STATUS_FILE), `${PROJECT}-review-approvals.json`);
-interface Approval { verdict: "approved" | "changes" | "none"; sha: string }
+interface Approval { verdict: "approved" | "changes" | "none"; sha: string; rereviews?: number }
 function readApprovals(): Record<string, Approval> {
   try {
     return JSON.parse(readFileSync(APPROVALS_FILE, "utf8")) as Record<string, Approval>;
@@ -309,9 +309,12 @@ function reviewerLog(branch: string): string {
     return "";
   }
 }
-function recordReview(branch: string): void {
+function recordReview(branch: string, rereview = false): void {
+  const sha = branchHead(branch);
+  const prev = readApprovals()[branch];
+  const before = prev && prev.sha === sha ? (prev.rereviews ?? 0) : 0;
   const verdict = reviewVerdict(reviewerLog(branch));
-  saveApproval(branch, { verdict, sha: branchHead(branch) });
+  saveApproval(branch, { verdict, sha, rereviews: before + (rereview ? 1 : 0) });
   console.log(`Reviewer verdict for ${branch}: ${verdict}.`);
 }
 function reviewApproved(branch: string, headSha: string): boolean {
@@ -512,6 +515,20 @@ async function implement(issue: Issue, branch: string, args: Record<string, stri
   }
 }
 
+async function reReview(branch: string, args: Record<string, string>): Promise<void> {
+  tryRun("git", ["fetch", "origin", branch]);
+  tryRun("git", ["branch", "-f", branch, `origin/${branch}`]);
+  const box = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
+  try {
+    await runPhase(box, { name: "reviewer", maxIterations: 1, promptFile: "./.sandcastle/review-prompt.md", promptArgs: args });
+  } finally {
+    await box.close();
+    redactLogDir(".sandcastle/logs");
+  }
+  recordReview(branch, true);
+  sh("git", ["push", "origin", branch]);
+}
+
 async function gateAndMerge(issue: Issue, branch: string, url: string, args: Record<string, string>): Promise<Outcome> {
   for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
     const sha = prHead(url);
@@ -520,6 +537,11 @@ async function gateAndMerge(issue: Issue, branch: string, url: string, args: Rec
       // The label is added only after the Opus reviewer approved this exact head. Then the label is read again right before the merge.
       ensureReadyLabel(branch, url, sha);
       if (!mergeAllowed(true, prLabels(url))) {
+        if (needsReReview(readApprovals()[branch], sha) && attempt < MAX_FIX_ATTEMPTS) {
+          console.log(`CI is green on ${url}, but there is no reviewer verdict for ${sha.slice(0, 8)}. Run the Opus reviewer again.`);
+          await reReview(branch, args);
+          continue; // The reviewer can add commits. Check CI and the verdict again on the new head.
+        }
         console.log(`CI is green on ${url}, but the PR has no ${READY_LABEL} label. Do not merge. Wait for the label.`);
         return "waiting";
       }
