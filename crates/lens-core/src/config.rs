@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
+use crate::overlay::DrawOptions;
 use crate::task::Preset;
 
 /// Text that replaces a secret in every output.
@@ -140,19 +141,11 @@ impl fmt::Display for Camera {
 }
 
 /// Settings of the inference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InferenceConfig {
     /// The start preset.
     pub preset: Preset,
-}
-
-impl Default for InferenceConfig {
-    fn default() -> Self {
-        Self {
-            preset: Preset::Objects,
-        }
-    }
 }
 
 /// Settings of the user interface.
@@ -166,10 +159,12 @@ pub struct UiConfig {
 }
 
 impl Default for UiConfig {
+    /// The fade times of `DrawOptions::default()`.
     fn default() -> Self {
+        let draw = DrawOptions::default();
         Self {
-            fade_after_ms: 1000,
-            fade_over_ms: 1000,
+            fade_after_ms: draw.fade_after_ms,
+            fade_over_ms: draw.fade_over_ms,
         }
     }
 }
@@ -208,13 +203,9 @@ impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         let raw: RawConfig =
             toml::from_str(text).map_err(|e| ConfigError::Parse(e.message().to_owned()))?;
-        let RawCamera {
-            url,
-            username,
-            password,
-        } = raw.camera;
+        let camera = raw.camera;
         Ok(Self {
-            camera: Camera::new(&url, username, password)?,
+            camera: Camera::new(&camera.url, camera.username, camera.password)?,
             inference: raw.inference,
             ui: raw.ui,
         })
@@ -322,9 +313,9 @@ fn percent_decode(text: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while let Some(&byte) = bytes.get(index) {
-        let decoded = decode_escape(bytes, index);
-        out.push(decoded.unwrap_or(byte));
-        index += if decoded.is_some() { 3 } else { 1 };
+        let (value, width) = decode_escape(bytes, index).map_or((byte, 1), |value| (value, 3));
+        out.push(value);
+        index += width;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -334,13 +325,8 @@ fn decode_escape(bytes: &[u8], index: usize) -> Option<u8> {
     let Some([b'%', high, low, ..]) = bytes.get(index..) else {
         return None;
     };
-    Some(hex_digit(*high)? * 16 + hex_digit(*low)?)
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    char::from(byte)
-        .to_digit(16)
-        .and_then(|digit| u8::try_from(digit).ok())
+    let value = char::from(*high).to_digit(16)? * 16 + char::from(*low).to_digit(16)?;
+    u8::try_from(value).ok()
 }
 
 #[cfg(test)]
@@ -527,7 +513,13 @@ mod tests {
                 preset: Preset::Objects
             }
         );
-        assert_eq!(config.ui, UiConfig::default());
+        assert_eq!(
+            config.ui,
+            UiConfig {
+                fade_after_ms: 1000,
+                fade_over_ms: 1000
+            }
+        );
     }
 
     #[test]

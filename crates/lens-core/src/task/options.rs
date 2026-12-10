@@ -85,12 +85,13 @@ pub enum MaskFormat {
 }
 
 /// A ready set of options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// Section `scene` only.
     Fast,
-    /// Section `objects` with the fields `bbox` and `score`.
+    /// Section `objects` with the fields `bbox` and `score`. This is the default.
+    #[default]
     Objects,
     /// All sections and all fields, with polygon masks.
     Full,

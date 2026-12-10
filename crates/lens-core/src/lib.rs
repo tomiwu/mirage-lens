@@ -1,6 +1,6 @@
 //! Pure types and logic of mirage-lens.
 //!
-//! This crate has no I/O, no threads and no platform code. It builds and tests on Linux and macOS.
+//! This crate has no threads and no platform code. The only I/O is `config::Config::load`. It builds and tests on Linux and macOS.
 
 pub mod config;
 pub mod output;
