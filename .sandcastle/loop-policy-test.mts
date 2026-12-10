@@ -6,6 +6,7 @@ import {
   agentBeforePhase,
   effortFor,
   isFormatOnlyFailure,
+  isTransientNetError,
   limitWait,
   nextAgentAfterStall,
   parseResetAt,
@@ -187,6 +188,12 @@ await sleepUntil(t0 + 120, 20);
 check("sleepUntil: wall-clock deadline reached", Date.now() - t0 >= 120);
 await sleepUntil(t0 - 1000);
 check("sleepUntil: past deadline returns at once", Date.now() - t0 < 1000);
+
+check("net: unexpected EOF is transient", isTransientNetError('Get "https://api.github.com/x": unexpected EOF'));
+check("net: HTTP 504 is transient", isTransientNetError("gh: HTTP 504: Gateway Timeout"));
+check("net: TLS handshake timeout is transient", isTransientNetError("net/http: TLS handshake timeout"));
+check("net: HTTP 404 is not transient", !isTransientNetError("gh: Not Found (HTTP 404)"));
+check("net: merge conflict is not transient", !isTransientNetError("Pull request is not mergeable"));
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);

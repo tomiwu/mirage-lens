@@ -257,3 +257,13 @@ export function writeStatus(file: string, status: LoopStatus): void {
 
 export const modelOfLabel = (label: string) =>
   label.match(/\(([^)]+)\)/)?.[1] ?? label;
+
+/** Backoff in seconds between the tries of a GitHub or git network call. */
+export const NET_BACKOFF_SECONDS = [5, 15, 30, 60, 120] as const;
+
+/** True when the error text shows a short network or server fault that a retry can clear. */
+export function isTransientNetError(text: string): boolean {
+  return /unexpected EOF|\bEOF\b|HTTP 5\d\d|\b50[0-4]\b|Bad Gateway|Service Unavailable|Gateway Time-?out|timed? ?out|timeout|TLS|handshake|connection (reset|refused|closed)|ECONNRESET|ETIMEDOUT|EAI_AGAIN|temporary failure|could not resolve host|Could not read from remote|RPC failed|remote end hung up|early EOF|secondary rate limit|HTTP 429/i.test(
+    text,
+  );
+}

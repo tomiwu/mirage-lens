@@ -15,7 +15,7 @@ import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { CLAUDE_LIMIT, effortFor, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { CLAUDE_LIMIT, NET_BACKOFF_SECONDS, effortFor, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -52,12 +52,49 @@ function assertOneWorker(): void {
   }
 }
 
+// A gh call and a git network call retry on short network faults (EOF, 5xx, timeout, TLS).
+// The wait blocks the host process on purpose: the loop has one worker and nothing else to do.
+const NET_GIT = new Set(["push", "pull", "fetch", "clone", "ls-remote"]);
+const isNetCall = (cmd: string, args: string[]): boolean =>
+  cmd === "gh" || (cmd === "git" && NET_GIT.has(args[0] ?? ""));
+function blockSeconds(n: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n * 1000);
+}
+function withNetRetry<T>(cmd: string, args: string[], once: () => { value?: T; err?: unknown; text: string }): T {
+  const label = `${cmd} ${args.slice(0, 2).join(" ")}`;
+  for (let i = 0; ; i++) {
+    const r = once();
+    if (r.err === undefined) return r.value as T;
+    if (!isNetCall(cmd, args) || !isTransientNetError(r.text) || i >= NET_BACKOFF_SECONDS.length) throw r.err;
+    const wait = NET_BACKOFF_SECONDS[i];
+    console.log(`${label} hit a network error (try ${i + 1}): ${r.text.slice(0, 160)}. Wait ${wait} s, then retry.`);
+    blockSeconds(wait);
+  }
+}
 function sh(cmd: string, args: string[], input?: string): string {
-  return execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], input }).trim();
+  return withNetRetry(cmd, args, () => {
+    try {
+      return { value: execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], input }).trim(), text: "" };
+    } catch (e) {
+      const text = `${(e as { stderr?: string }).stderr ?? ""}${(e as Error).message ?? ""}`;
+      process.stderr.write(`${(e as { stderr?: string }).stderr ?? ""}`);
+      return { err: e, text };
+    }
+  });
 }
 function tryRun(cmd: string, args: string[]): { ok: boolean; out: string } {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
-  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+  try {
+    return tryRunRetry(cmd, args);
+  } catch (e) {
+    return { ok: false, out: `${(e as Error).message}` };
+  }
+}
+function tryRunRetry(cmd: string, args: string[]): { ok: boolean; out: string } {
+  return withNetRetry(cmd, args, () => {
+    const r = spawnSync(cmd, args, { encoding: "utf8" });
+    const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
+    return r.status === 0 || !isTransientNetError(out) ? { value: { ok: r.status === 0, out }, text: out } : { err: new Error(out), text: out };
+  });
 }
 async function retry<T>(what: string, fn: () => T, tries = 4): Promise<T> {
   for (let i = 1; ; i++) {
@@ -246,7 +283,13 @@ function checkRuns(sha: string): CheckRun[] {
   return JSON.parse(raw) as CheckRun[];
 }
 function annotationsText(sha: string): string {
-  return checkRuns(sha).map((r) => tryRun("gh", ["api", `repos/${REPO}/check-runs/${r.id}/annotations`, "--jq", ".[].message"]).out).join("\n").slice(0, 2000);
+  let runs: CheckRun[];
+  try {
+    runs = checkRuns(sha);
+  } catch {
+    return "";
+  }
+  return runs.map((r) => tryRun("gh", ["api", `repos/${REPO}/check-runs/${r.id}/annotations`, "--jq", ".[].message"]).out).join("\n").slice(0, 2000);
 }
 
 type Gate = { state: "success" } | { state: "failed"; names: string[]; log: string } | { state: "blocker"; why: string } | { state: "timeout" };
@@ -256,7 +299,14 @@ async function waitForGate(sha: string): Promise<Gate> {
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 20_000));
     saveStatus("ci-wait", `waiting for ${REQUIRED_CHECKS.join(",")} on ${sha.slice(0, 8)}`, new Date(startedAt).toISOString(), true);
-    const runs = await retry("check-runs", () => checkRuns(sha));
+    let runs: CheckRun[];
+    try {
+      runs = await retry("check-runs", () => checkRuns(sha));
+    } catch (e) {
+      // GitHub is down for longer than one retry round. Keep polling until the CI deadline.
+      console.log(`check-runs still fails: ${`${e}`.slice(0, 160)}. Poll again.`);
+      continue;
+    }
     const latest = REQUIRED_CHECKS.map((n) => runs.filter((r) => r.name === n).sort((a, b) => b.id - a.id)[0]);
     const failed = latest.filter((r) => r && r.status === "completed" && !["success", "skipped"].includes(`${r.conclusion}`));
     if (failed.length) return { state: "failed", names: failed.map((r) => r.name), log: failedLog(failed, sha) };
