@@ -1,0 +1,15 @@
+[package]
+name = "lens-pipeline"
+description = "Frame pipeline of mirage-lens: Frame, newest-wins slot, clock, FrameSource and fakes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
