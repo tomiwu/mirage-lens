@@ -10,6 +10,11 @@ import {
   classifyCiFailure,
   isCapacityOnly,
   runIdOf,
+  mergeAllowed,
+  needsReReview,
+  conflictAction,
+  isConflicting,
+  reviewVerdict,
   limitWait,
   nextAgentAfterStall,
   parseResetAt,
@@ -209,6 +214,33 @@ check("classify: after 3 reruns -> real", classifyCiFailure([{ name: "test", ann
 check("classify: no failed check -> real", classifyCiFailure([], 0) === "real");
 check("runIdOf: reads the run id", runIdOf("https://github.com/tomiwu/mirage-lens/actions/runs/48588120277/job/149300176654") === "48588120277");
 check("runIdOf: other URL is undefined", runIdOf("https://example.com/x") === undefined);
+
+check("verdict: approved", reviewVerdict("done\nREVIEW: APPROVED\n<promise>COMPLETE</promise>") === "approved");
+check("verdict: changes requested", reviewVerdict("REVIEW: CHANGES_REQUESTED") === "changes");
+check("verdict: the last line wins", reviewVerdict("REVIEW: APPROVED\nREVIEW: CHANGES_REQUESTED") === "changes");
+check("verdict: markdown bold and quote", reviewVerdict("**REVIEW: APPROVED**") === "approved");
+check("verdict: missing is none", reviewVerdict("Agent stopped") === "none");
+check("verdict: a mention inside a sentence is none", reviewVerdict("I would write REVIEW: APPROVED here") === "none");
+check("merge: green and label", mergeAllowed(true, ["ready-for-merge"]));
+check("merge: green without label is refused", !mergeAllowed(true, ["Sandcastle"]));
+check("merge: label without green is refused", !mergeAllowed(false, ["ready-for-merge"]));
+
+check("re-review: no stored verdict", needsReReview(undefined, "abc"));
+check("re-review: verdict none for this head", needsReReview({ verdict: "none", sha: "abc" }, "abc"));
+check("re-review: stale verdict for an older head", needsReReview({ verdict: "approved", sha: "old" }, "abc"));
+check("re-review: approved for this head, no", !needsReReview({ verdict: "approved", sha: "abc" }, "abc"));
+check("re-review: changes for this head, no", !needsReReview({ verdict: "changes", sha: "abc" }, "abc"));
+
+check("re-review: only one re-review per head", !needsReReview({ verdict: "none", sha: "abc", rereviews: 1 }, "abc"));
+
+check("conflict: mergeable CONFLICTING", isConflicting("CONFLICTING", "DIRTY"));
+check("conflict: mergeStateStatus DIRTY", isConflicting("UNKNOWN", "DIRTY"));
+check("conflict: UNKNOWN is not a conflict", !isConflicting("UNKNOWN", "UNKNOWN"));
+check("conflict: MERGEABLE BLOCKED is not a conflict", !isConflicting("MERGEABLE", "BLOCKED"));
+check("conflict action: first attempt fixes", conflictAction(true, 0) === "fix");
+check("conflict action: second attempt fixes", conflictAction(true, 1) === "fix");
+check("conflict action: after 2 attempts blocker", conflictAction(true, 2) === "blocker");
+check("conflict action: no conflict", conflictAction(false, 0) === "none");
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);

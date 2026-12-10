@@ -37,4 +37,13 @@ If all criteria are met, there is no bug and the code is clean, do not commit.
 
 The host pushes and opens the PR. Do not edit `docs/PRD.md`, `.sandcastle/` or `.github/` unless the issue tells you to.
 
+## Verdict
+
+Before the end, write one line with your verdict:
+
+- `REVIEW: APPROVED` when every acceptance criterion is met, you found no open bug, and the code is clean.
+- `REVIEW: CHANGES_REQUESTED` when a criterion is not met or a bug stays open.
+
+The host adds the label `ready-for-merge` to the PR only after `REVIEW: APPROVED`. Without the label the PR is not merged.
+
 Once complete, output <promise>COMPLETE</promise>.
