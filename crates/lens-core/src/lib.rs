@@ -2,6 +2,7 @@
 //!
 //! This crate has no I/O, no threads and no platform code. It builds and tests on Linux and macOS.
 
+pub mod config;
 pub mod output;
 pub mod overlay;
 pub mod parse;

@@ -1,6 +1,6 @@
 //! Task options: sections, fields, thresholds and presets.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::TaskError;
 
@@ -85,7 +85,8 @@ pub enum MaskFormat {
 }
 
 /// A ready set of options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Preset {
     /// Section `scene` only.
     Fast,
