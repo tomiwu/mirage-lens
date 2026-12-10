@@ -72,8 +72,7 @@ impl<T> Latest<T> {
             .ready
             .wait_timeout_while(guard, timeout, |s| s.value.is_none() && !s.closed)
             .unwrap_or_else(PoisonError::into_inner);
-        let closed = guard.closed;
-        classify(guard.value.take(), closed)
+        classify(guard.value.take(), guard.closed)
     }
 
     /// Close the slot. Wake every waiter. A stored value stays readable.
@@ -97,8 +96,11 @@ impl<T> Default for Latest<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fakes::generated_frame;
+    use crate::frame::Frame;
     use std::sync::{Arc, mpsc};
     use std::thread;
+    use std::time::Instant;
 
     const LIMIT: Duration = Duration::from_secs(5);
 
@@ -143,48 +145,59 @@ mod tests {
         assert_eq!(slot.take_timeout(LIMIT), Take::Closed);
     }
 
-    #[test]
-    fn close_wakes_a_waiting_thread() {
-        let slot: Arc<Latest<u8>> = Arc::new(Latest::new());
+    /// Start a thread that waits on an empty slot. Then call `wake` and check the result.
+    /// The waiter must return before its own timeout. So `wake` must notify it.
+    fn assert_wakes_waiter(wake: impl FnOnce(&Latest<Frame>), expected: &Take<Frame>) {
+        let slot = Arc::new(Latest::new());
+        let (ready_tx, ready_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let waiter = {
             let slot = Arc::clone(&slot);
-            thread::spawn(move || tx.send(slot.take_timeout(LIMIT)).is_ok())
+            thread::spawn(move || {
+                let start = Instant::now();
+                let ready = ready_tx.send(()).is_ok();
+                let take = slot.take_timeout(LIMIT);
+                ready && tx.send((take, start.elapsed())).is_ok()
+            })
         };
-        slot.close();
-        assert_eq!(rx.recv_timeout(LIMIT), Ok(Take::Closed));
+        ready_rx.recv_timeout(LIMIT).unwrap();
+        wake(&slot);
+        let (take, wait_time) = rx.recv_timeout(LIMIT).unwrap();
+        assert_eq!(&take, expected);
+        assert!(wait_time < LIMIT);
         assert!(waiter.join().unwrap());
     }
 
     #[test]
+    fn close_wakes_a_waiting_thread() {
+        assert_wakes_waiter(Latest::close, &Take::Closed);
+    }
+
+    #[test]
     fn put_wakes_a_waiting_thread() {
-        let slot: Arc<Latest<u8>> = Arc::new(Latest::new());
-        let (tx, rx) = mpsc::channel();
-        let waiter = {
-            let slot = Arc::clone(&slot);
-            thread::spawn(move || tx.send(slot.take_timeout(LIMIT)).is_ok())
-        };
-        slot.put(5);
-        assert_eq!(rx.recv_timeout(LIMIT), Ok(Take::Value(5)));
-        assert!(waiter.join().unwrap());
+        let frame = generated_frame(5, 2, 2);
+        assert_wakes_waiter(
+            |slot| assert!(!slot.put(frame.clone())),
+            &Take::Value(frame.clone()),
+        );
     }
 
     #[test]
     fn fast_producer_slow_consumer_keeps_the_newest() {
         const COUNT: u64 = 1000;
-        let slot: Arc<Latest<u64>> = Arc::new(Latest::new());
+        let slot = Arc::new(Latest::new());
         let producer = {
             let slot = Arc::clone(&slot);
             thread::spawn(move || {
-                (0..COUNT).for_each(|id| {
-                    slot.put(id);
-                });
+                for id in 0..COUNT {
+                    slot.put(generated_frame(id, 1, 1));
+                }
                 slot.close();
             })
         };
         let mut taken = Vec::new();
-        while let Take::Value(id) = slot.take_timeout(LIMIT) {
-            taken.push(id);
+        while let Take::Value(frame) = slot.take_timeout(LIMIT) {
+            taken.push(frame.id);
         }
         producer.join().unwrap();
         assert!(taken.windows(2).all(|pair| pair[0] < pair[1]));
