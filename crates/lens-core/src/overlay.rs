@@ -4,7 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::output::{AnswerValue, FormAnswer, Mask, Object, Output, Point, Rect, Relation, Span};
+use crate::output::{
+    AnswerValue, FormAnswer, Mask, Object, Output, Point, Rect, Relation, Span, TextLine,
+};
 
 /// Size of the model scale. The model uses 0 to 1000 on both axes.
 const SCALE: f32 = 1000.0;
@@ -203,8 +205,7 @@ fn fnv1a(text: &str) -> u32 {
 
 /// Return a stable colour for a name.
 pub fn colour_for(name: &str) -> Rgb {
-    let index = usize::try_from(fnv1a(name)).unwrap_or(0) % PALETTE.len();
-    PALETTE.get(index).copied().unwrap_or(PALETTE[0])
+    PALETTE[fnv1a(name) as usize % PALETTE.len()]
 }
 
 /// One drawing item in view coordinates.
@@ -361,19 +362,19 @@ fn mask_to_items(map: &Mapping, mask: &Mask, colour: Rgb) -> Vec<Item> {
                 colour,
             })
             .collect(),
-        Mask::Bitmap(rle) => {
-            let spans = rle.spans();
-            let rects = spans.iter().map(|&s| map.span(s, rle.width, rle.height));
-            vec![Item::MaskSpans {
-                spans: rects.collect(),
-                colour,
-            }]
-        }
+        Mask::Bitmap(rle) => vec![Item::MaskSpans {
+            spans: rle
+                .spans()
+                .into_iter()
+                .map(|s| map.span(s, rle.width, rle.height))
+                .collect(),
+            colour,
+        }],
     }
 }
 
 fn text_items(map: &Mapping, output: &Output) -> Vec<Item> {
-    let item = |t: &crate::output::TextLine| {
+    let item = |t: &TextLine| {
         Some(Item::Text {
             rect: map.rect(t.bbox?),
             string: t.string.clone(),
@@ -552,10 +553,15 @@ mod tests {
         assert_eq!(colour_for("stop sign"), Rgb(255, 225, 25));
     }
 
+    /// Build the overlay with the default options into a 1000x1000 view.
+    fn default_overlay(output: &Output) -> Overlay {
+        let view = rect(0.0, 0.0, 1000.0, 1000.0);
+        build_overlay(output, &view, &DrawOptions::default(), 0)
+    }
+
     #[test]
     fn empty_output_gives_an_empty_overlay() {
-        let view = rect(0.0, 0.0, 100.0, 100.0);
-        let overlay = build_overlay(&Output::default(), &view, &DrawOptions::default(), 0);
+        let overlay = default_overlay(&Output::default());
         assert_eq!(overlay.items.len(), 0);
         assert_eq!(overlay.notes.len(), 0);
         assert!((overlay.alpha - 1.0).abs() < 1e-6);
@@ -582,8 +588,7 @@ mod tests {
     }
 
     fn lines_and_notes(output: &Output) -> (usize, Vec<String>) {
-        let view = rect(0.0, 0.0, 1000.0, 1000.0);
-        let overlay = build_overlay(output, &view, &DrawOptions::default(), 0);
+        let overlay = default_overlay(output);
         let is_line = |i: &&Item| matches!(i, Item::Line { .. });
         (overlay.items.iter().filter(is_line).count(), overlay.notes)
     }
@@ -611,8 +616,7 @@ mod tests {
             1,
             2,
         );
-        let view = rect(0.0, 0.0, 1000.0, 1000.0);
-        let overlay = build_overlay(&output, &view, &DrawOptions::default(), 0);
+        let overlay = default_overlay(&output);
         let from = overlay.items.iter().find_map(|i| match i {
             Item::Line { from, .. } => Some(*from),
             _ => None,
@@ -646,8 +650,7 @@ mod tests {
             objects: vec![Object::default()],
             ..Output::default()
         };
-        let view = rect(0.0, 0.0, 100.0, 100.0);
-        let overlay = build_overlay(&output, &view, &DrawOptions::default(), 0);
+        let overlay = default_overlay(&output);
         assert_eq!(overlay.items.len(), 0);
     }
 

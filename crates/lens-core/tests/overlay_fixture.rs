@@ -43,6 +43,11 @@ fn boxes(overlay: &Overlay) -> Vec<(&ViewRect, &str)> {
     overlay.items.iter().filter_map(pick_box).collect()
 }
 
+/// Count the items for which `is_kind` is true.
+fn count(overlay: &Overlay, is_kind: fn(&Item) -> bool) -> usize {
+    overlay.items.iter().filter(|i| is_kind(i)).count()
+}
+
 /// Check that `rect` lies in `outer`, give or take `eps` view units.
 fn inside(rect: &ViewRect, outer: &ViewRect, eps: f32) -> bool {
     rect.x >= outer.x - eps
@@ -62,16 +67,11 @@ fn default_run_has_seven_boxes_and_the_first_is_the_tree() {
 #[test]
 fn default_run_has_the_ocr_text_and_one_relation_line() {
     let overlay = overlay_of("01_default_full");
-    let texts = overlay
-        .items
-        .iter()
-        .filter(|i| matches!(i, Item::Text { string, .. } if string == "ARRÉT"))
-        .count();
-    let lines = overlay
-        .items
-        .iter()
-        .filter(|i| matches!(i, Item::Line { .. }))
-        .count();
+    let texts = count(
+        &overlay,
+        |i| matches!(i, Item::Text { string, .. } if string == "ARRÉT"),
+    );
+    let lines = count(&overlay, |i| matches!(i, Item::Line { .. }));
     assert_eq!((texts, lines), (1, 1));
 }
 
@@ -155,45 +155,25 @@ fn each_flag_removes_its_kind() {
             "01_default_full",
             "masks",
             |o| o.masks = false,
-            |o| {
-                o.items
-                    .iter()
-                    .filter(|i| matches!(i, Item::Polygon { .. }))
-                    .count()
-            },
+            |o| count(o, |i| matches!(i, Item::Polygon { .. })),
         ),
         (
             "06_points_position_count",
             "points",
             |o| o.points = false,
-            |o| {
-                o.items
-                    .iter()
-                    .filter(|i| matches!(i, Item::Point { .. }))
-                    .count()
-            },
+            |o| count(o, |i| matches!(i, Item::Point { .. })),
         ),
         (
             "01_default_full",
             "text",
             |o| o.text = false,
-            |o| {
-                o.items
-                    .iter()
-                    .filter(|i| matches!(i, Item::Text { .. }))
-                    .count()
-            },
+            |o| count(o, |i| matches!(i, Item::Text { .. })),
         ),
         (
             "01_default_full",
             "relations",
             |o| o.relations = false,
-            |o| {
-                o.items
-                    .iter()
-                    .filter(|i| matches!(i, Item::Line { .. }))
-                    .count()
-            },
+            |o| count(o, |i| matches!(i, Item::Line { .. })),
         ),
         (
             "01_default_full",
@@ -209,10 +189,17 @@ fn each_flag_removes_its_kind() {
         ),
         ("f1_choice", "form", |o| o.form = false, |o| o.notes.len()),
     ];
-    for (run, kind, disable, count) in cases {
+    for (run, kind, disable, measure) in cases {
         let mut options = DrawOptions::default();
-        assert!(count(&overlay_with(run, &options)) > 0, "{kind} is present");
+        assert!(
+            measure(&overlay_with(run, &options)) > 0,
+            "{kind} is present"
+        );
         disable(&mut options);
-        assert_eq!(count(&overlay_with(run, &options)), 0, "{kind} is removed");
+        assert_eq!(
+            measure(&overlay_with(run, &options)),
+            0,
+            "{kind} is removed"
+        );
     }
 }
