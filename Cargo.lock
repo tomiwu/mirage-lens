@@ -334,6 +334,7 @@ dependencies = [
  "egui_kittest",
  "lens-core",
  "lens-pipeline",
+ "serde_json",
 ]
 
 [[package]]
