@@ -1,0 +1,15 @@
+# Example of the local config file. All data here is invented.
+# Copy this file to `lens.local.toml`. Git ignores that name. Never commit real data.
+
+[camera]
+# The URL may hold `user:password@`. The fields below win over the URL.
+url = "rtsp://192.0.2.10:554/cam/realmonitor?channel=1&subtype=1"
+username = "viewer"    # optional
+password = "change-me" # optional
+
+[inference]
+preset = "objects" # fast | objects | full
+
+[ui]
+fade_after_ms = 1000
+fade_over_ms = 1000
