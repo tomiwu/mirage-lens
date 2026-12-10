@@ -326,3 +326,19 @@ export function needsReReview(stored: { verdict: string; sha: string; rereviews?
   if (!stored || stored.sha !== headSha) return true;
   return stored.verdict === "none" && (stored.rereviews ?? 0) < 1;
 }
+
+/** At most this many conflict-fix phases for one PR. After that the conflict is a real blocker. */
+export const MAX_CONFLICT_FIXES = 2;
+
+/** True when GitHub reports a merge conflict. GitHub computes it lazily, so UNKNOWN is not a conflict. */
+export function isConflicting(mergeable: string, mergeStateStatus: string): boolean {
+  return mergeable.toUpperCase() === "CONFLICTING" || mergeStateStatus.toUpperCase() === "DIRTY";
+}
+
+export type ConflictAction = "fix" | "blocker" | "none";
+
+/** What to do about a PR: fix a conflict while attempts remain, else mark a real blocker. */
+export function conflictAction(conflicting: boolean, attemptsSoFar: number): ConflictAction {
+  if (!conflicting) return "none";
+  return attemptsSoFar < MAX_CONFLICT_FIXES ? "fix" : "blocker";
+}
