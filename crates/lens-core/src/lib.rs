@@ -2,6 +2,8 @@
 //!
 //! This crate has no I/O, no threads and no platform code. It builds and tests on Linux and macOS.
 
+pub mod task;
+
 /// Name of this crate. The scaffold uses it to prove that the toolchain and the gates run.
 pub const CRATE_NAME: &str = "lens-core";
 
