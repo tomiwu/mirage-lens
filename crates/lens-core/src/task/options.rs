@@ -322,27 +322,25 @@ mod tests {
     }
 
     #[test]
-    fn every_setting_keeps_its_key_name() {
+    fn every_setting_keeps_its_key_name() -> Result<(), TaskError> {
         let options = TaskOptions::new()
             .with_sections([Section::Regions])
             .with_fields([Field::Count])
-            .with_conf(0.5)
-            .and_then(|o| o.with_text_conf(0.25))
-            .and_then(|o| o.with_iou(1.0))
-            .and_then(|o| o.with_language("en"))
-            .map(|o| {
-                o.with_mask_threshold(0.5)
-                    .with_mask_tolerance(2.0)
-                    .with_keyword_bias(1.5)
-                    .with_max_objects(10)
-                    .with_max_text_lines(5)
-                    .with_max_tokens(256)
-                    .with_nms(true)
-                    .with_agnostic_nms(false)
-                    .with_mask_format(MaskFormat::Merged)
-                    .with_keywords(["stop", "exit"])
-            });
-        let json: serde_json::Value = serde_json::from_str(&options.unwrap().to_json()).unwrap();
+            .with_conf(0.5)?
+            .with_text_conf(0.25)?
+            .with_iou(1.0)?
+            .with_language("en")?
+            .with_mask_threshold(0.5)
+            .with_mask_tolerance(2.0)
+            .with_keyword_bias(1.5)
+            .with_max_objects(10)
+            .with_max_text_lines(5)
+            .with_max_tokens(256)
+            .with_nms(true)
+            .with_agnostic_nms(false)
+            .with_mask_format(MaskFormat::Merged)
+            .with_keywords(["stop", "exit"]);
+        let json: serde_json::Value = serde_json::from_str(&options.to_json()).unwrap();
         let expected = serde_json::json!({
             "sections": ["regions"], "fields": ["count"], "conf": 0.5, "text_conf": 0.25,
             "iou": 1.0, "mask_threshold": 0.5, "mask_tolerance": 2.0, "keyword_bias": 1.5,
@@ -351,6 +349,7 @@ mod tests {
             "keywords": ["stop", "exit"]
         });
         assert_eq!(json, expected);
+        Ok(())
     }
 
     #[test]
@@ -369,15 +368,15 @@ mod tests {
 
     #[test]
     fn unit_range_settings_accept_the_edges() {
-        let cases: [(f64, Build); 6] = [
-            (0.0, |o| o.with_conf(0.0)),
-            (1.0, |o| o.with_conf(1.0)),
-            (0.0, |o| o.with_text_conf(0.0)),
-            (1.0, |o| o.with_text_conf(1.0)),
-            (0.0, |o| o.with_iou(0.0)),
-            (1.0, |o| o.with_iou(1.0)),
+        let cases: [Build; 6] = [
+            |o| o.with_conf(0.0),
+            |o| o.with_conf(1.0),
+            |o| o.with_text_conf(0.0),
+            |o| o.with_text_conf(1.0),
+            |o| o.with_iou(0.0),
+            |o| o.with_iou(1.0),
         ];
-        for (_, build) in cases {
+        for build in cases {
             assert!(build(TaskOptions::new()).is_ok());
         }
     }

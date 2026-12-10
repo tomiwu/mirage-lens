@@ -6,8 +6,8 @@ use serde_json::Value;
 
 const FIXTURE: &str = include_str!("data/mirage_raw_outputs.json");
 
-fn fixture() -> Value {
-    serde_json::from_str(FIXTURE).expect("fixture is valid JSON")
+fn parse(json: &str) -> Value {
+    serde_json::from_str(json).expect("valid JSON")
 }
 
 fn run<'a>(fixture: &'a Value, key: &str, part: &str) -> &'a Value {
@@ -17,75 +17,97 @@ fn run<'a>(fixture: &'a Value, key: &str, part: &str) -> &'a Value {
         .expect("fixture run has the part")
 }
 
-fn options_for(key: &str) -> Result<TaskOptions, TaskError> {
+/// The builder input for each fixture run that has an `options` object.
+fn option_cases() -> Result<Vec<(&'static str, TaskOptions)>, TaskError> {
     use Field::{Bbox, Count, Description, Mask, Point, Position, Score};
     use Section::{Events, Objects, Reasoning, Relations, Scene, Text};
-    let options = TaskOptions::new();
-    Ok(match key {
-        "02_objects_bbox_score" => options.with_sections([Objects]).with_fields([Bbox, Score]),
-        "03_masks_polygons" => options
-            .with_sections([Objects])
-            .with_fields([Bbox, Mask])
-            .with_mask_format(MaskFormat::Polygons),
-        "04_masks_largest" => options.with_sections([Objects]).with_fields([Mask]),
-        "05_masks_bitmap" => options
-            .with_sections([Objects])
-            .with_fields([Mask])
-            .with_mask_format(MaskFormat::Bitmap),
-        "06_points_position_count" => {
-            options
-                .with_sections([Objects])
-                .with_fields([Point, Position, Count, Description])
-        }
-        "07_text_ocr" => options.with_sections([Text]),
-        "08_scene" => options.with_sections([Scene]),
-        "09_relations_events" => options
-            .with_sections([Objects, Relations, Events])
-            .with_fields([Bbox]),
-        "10_reasoning" => options.with_sections([Reasoning]),
-        "11_language_pl" => options
-            .with_sections([Scene, Objects])
-            .with_fields([Bbox])
-            .with_language("pl")?,
-        _ => options,
-    })
-}
-
-fn form_for(key: &str) -> Result<Form, TaskError> {
-    let sign = Form::new().choice("sign", ["stop", "yield"]);
-    match key {
-        "f1_choice" => Ok(Form::new().choice("sign", ["stop", "yield", "speed limit"])),
-        _ => sign
-            .bbox("where", "sign")?
-            .count("cars", 0, 5)
-            .map(|form| form.text("words", 20)),
-    }
+    let objects = || TaskOptions::new().with_sections([Objects]);
+    Ok(vec![
+        ("01_default_full", TaskOptions::new()),
+        (
+            "02_objects_bbox_score",
+            objects().with_fields([Bbox, Score]),
+        ),
+        (
+            "03_masks_polygons",
+            objects()
+                .with_fields([Bbox, Mask])
+                .with_mask_format(MaskFormat::Polygons),
+        ),
+        ("04_masks_largest", objects().with_fields([Mask])),
+        (
+            "05_masks_bitmap",
+            objects()
+                .with_fields([Mask])
+                .with_mask_format(MaskFormat::Bitmap),
+        ),
+        (
+            "06_points_position_count",
+            objects().with_fields([Point, Position, Count, Description]),
+        ),
+        ("07_text_ocr", TaskOptions::new().with_sections([Text])),
+        ("08_scene", TaskOptions::new().with_sections([Scene])),
+        (
+            "09_relations_events",
+            TaskOptions::new()
+                .with_sections([Objects, Relations, Events])
+                .with_fields([Bbox]),
+        ),
+        (
+            "10_reasoning",
+            TaskOptions::new().with_sections([Reasoning]),
+        ),
+        (
+            "11_language_pl",
+            TaskOptions::new()
+                .with_sections([Scene, Objects])
+                .with_fields([Bbox])
+                .with_language("pl")?,
+        ),
+    ])
 }
 
 #[test]
 fn builder_reproduces_all_option_sets_of_the_fixture() -> Result<(), TaskError> {
-    let fixture = fixture();
-    let keys: Vec<&str> = fixture
+    let fixture = parse(FIXTURE);
+    let runs_with_options = fixture
         .as_object()
         .expect("fixture is an object")
-        .iter()
-        .filter(|(_, run)| run.get("options").is_some())
-        .map(|(key, _)| key.as_str())
-        .collect();
-    assert_eq!(keys.len(), 11);
-    for key in keys {
-        let json: Value = serde_json::from_str(&options_for(key)?.to_json()).expect("valid JSON");
-        assert_eq!(&json, run(&fixture, key, "options"), "{key}");
+        .values()
+        .filter(|run| run.get("options").is_some())
+        .count();
+    let cases = option_cases()?;
+    assert_eq!(runs_with_options, 11);
+    assert_eq!(cases.len(), runs_with_options);
+    for (key, options) in cases {
+        assert_eq!(
+            &parse(&options.to_json()),
+            run(&fixture, key, "options"),
+            "{key}"
+        );
     }
     Ok(())
 }
 
 #[test]
 fn builder_reproduces_both_forms_of_the_fixture() -> Result<(), TaskError> {
-    let fixture = fixture();
-    for key in ["f1_choice", "f2_count_box_text"] {
-        let json: Value = serde_json::from_str(&form_for(key)?.to_json()).expect("valid JSON");
-        assert_eq!(&json, run(&fixture, key, "form"), "{key}");
+    let fixture = parse(FIXTURE);
+    let cases = [
+        (
+            "f1_choice",
+            Form::new().choice("sign", ["stop", "yield", "speed limit"]),
+        ),
+        (
+            "f2_count_box_text",
+            Form::new()
+                .choice("sign", ["stop", "yield"])
+                .bbox("where", "sign")?
+                .count("cars", 0, 5)?
+                .text("words", 20),
+        ),
+    ];
+    for (key, form) in cases {
+        assert_eq!(&parse(&form.to_json()), run(&fixture, key, "form"), "{key}");
     }
     Ok(())
 }

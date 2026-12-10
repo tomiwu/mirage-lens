@@ -40,6 +40,7 @@ mod tests {
             options: TaskOptions::new(),
             form: Some(form),
         };
-        assert!(request.options.to_json() == "{}" && request.form.is_some());
+        assert_eq!(request.options.to_json(), "{}");
+        assert!(request.form.is_some());
     }
 }
