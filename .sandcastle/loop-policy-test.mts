@@ -10,6 +10,8 @@ import {
   classifyCiFailure,
   isCapacityOnly,
   runIdOf,
+  mergeAllowed,
+  reviewVerdict,
   limitWait,
   nextAgentAfterStall,
   parseResetAt,
@@ -209,6 +211,16 @@ check("classify: after 3 reruns -> real", classifyCiFailure([{ name: "test", ann
 check("classify: no failed check -> real", classifyCiFailure([], 0) === "real");
 check("runIdOf: reads the run id", runIdOf("https://github.com/tomiwu/mirage-lens/actions/runs/48588120277/job/149300176654") === "48588120277");
 check("runIdOf: other URL is undefined", runIdOf("https://example.com/x") === undefined);
+
+check("verdict: approved", reviewVerdict("done\nREVIEW: APPROVED\n<promise>COMPLETE</promise>") === "approved");
+check("verdict: changes requested", reviewVerdict("REVIEW: CHANGES_REQUESTED") === "changes");
+check("verdict: the last line wins", reviewVerdict("REVIEW: APPROVED\nREVIEW: CHANGES_REQUESTED") === "changes");
+check("verdict: markdown bold and quote", reviewVerdict("**REVIEW: APPROVED**") === "approved");
+check("verdict: missing is none", reviewVerdict("Agent stopped") === "none");
+check("verdict: a mention inside a sentence is none", reviewVerdict("I would write REVIEW: APPROVED here") === "none");
+check("merge: green and label", mergeAllowed(true, ["ready-for-merge"]));
+check("merge: green without label is refused", !mergeAllowed(true, ["Sandcastle"]));
+check("merge: label without green is refused", !mergeAllowed(false, ["ready-for-merge"]));
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
