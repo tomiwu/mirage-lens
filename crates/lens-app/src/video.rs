@@ -7,7 +7,7 @@ use lens_core::overlay::{DrawOptions, Overlay, ViewRect, build_overlay, fit_rect
 use lens_pipeline::{Detection, Frame};
 
 use crate::DrawToggles;
-use crate::paint::{paint_notes, paint_overlay};
+use crate::paint::{paint_notes, paint_overlay, rect_of};
 
 /// Name of the video texture.
 const TEXTURE_NAME: &str = "video";
@@ -20,10 +20,6 @@ fn view_of(rect: Rect) -> ViewRect {
         w: rect.width(),
         h: rect.height(),
     }
-}
-
-fn rect_of(view: &ViewRect) -> Rect {
-    Rect::from_min_size(pos2(view.x, view.y), Vec2::new(view.w, view.h))
 }
 
 /// Make the draw options from the toggles. The fade settings keep their defaults.
@@ -112,7 +108,7 @@ fn color_image(size: [usize; 2], rgb: &[u8]) -> ColorImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::run_shapes;
+    use crate::testing::{count, run_shapes, texts};
     use egui::Shape;
     use lens_core::parse::parse_output;
     use lens_core::task::TaskRequest;
@@ -166,38 +162,21 @@ mod tests {
     fn draw(detection: Option<&Detection>, age_ms: u64, toggles: DrawToggles) -> Vec<Shape> {
         let ctx = Context::default();
         let frame = gradient(64, 48);
-        let mut texture = None;
         run_shapes(&ctx, |ui| {
-            let handle = upload_frame(ui.ctx(), &frame, texture.take());
-            let size = Vec2::new(64.0, 48.0);
+            let handle = upload_frame(ui.ctx(), &frame, None);
             let now = CAPTURED_MS + age_ms;
-            video_ui(ui, &handle, size, detection, now, &toggles);
-            texture = Some(handle);
+            video_ui(ui, &handle, Vec2::new(64.0, 48.0), detection, now, &toggles);
         })
     }
 
     fn rects_with_stroke(shapes: &[Shape], width: f32) -> Vec<&egui::epaint::RectShape> {
-        let mut found = Vec::new();
-        for shape in shapes {
-            if let Shape::Rect(r) = shape
-                && (r.stroke.width - width).abs() < 0.01
-            {
-                found.push(r);
-            }
-        }
-        found
-    }
-
-    fn texts(shapes: &[Shape]) -> Vec<String> {
-        let text = |s: &Shape| match s {
-            Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        };
-        shapes.iter().filter_map(text).collect()
-    }
-
-    fn count(shapes: &[Shape], keep: fn(&Shape) -> bool) -> usize {
-        shapes.iter().filter(|s| keep(s)).count()
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) if (r.stroke.width - width).abs() < 0.01 => Some(r),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]

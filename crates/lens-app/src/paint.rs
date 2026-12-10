@@ -49,7 +49,7 @@ fn pos(point: ViewPoint) -> Pos2 {
 }
 
 /// Convert a view rectangle to an egui rectangle. A negative side is fixed.
-fn rect_of(rect: &ViewRect) -> Rect {
+pub(crate) fn rect_of(rect: &ViewRect) -> Rect {
     Rect::from_two_pos(pos2(rect.x, rect.y), pos2(rect.x + rect.w, rect.y + rect.h))
 }
 
@@ -68,24 +68,31 @@ pub fn paint_overlay(painter: &Painter, overlay: &Overlay) {
     }
 }
 
+/// Send the item to the painter of its group. Each match has 3 arms or less, so CC stays at 4.
 fn paint_item(painter: &Painter, item: &Item, alpha: f32) {
     match item {
-        Item::Box { .. } | Item::Polygon { .. } | Item::MaskSpans { .. } => {
-            paint_area(painter, item, alpha);
-        }
+        Item::Polygon { .. } | Item::MaskSpans { .. } => paint_mask(painter, item, alpha),
+        Item::Box { .. } | Item::Text { .. } => paint_framed(painter, item, alpha),
         _ => paint_mark(painter, item, alpha),
     }
 }
 
-fn paint_area(painter: &Painter, item: &Item, alpha: f32) {
+fn paint_mask(painter: &Painter, item: &Item, alpha: f32) {
+    match item {
+        Item::Polygon { points, colour } => paint_polygon(painter, points, *colour, alpha),
+        Item::MaskSpans { spans, colour } => paint_mask_spans(painter, spans, *colour, alpha),
+        _ => {}
+    }
+}
+
+fn paint_framed(painter: &Painter, item: &Item, alpha: f32) {
     match item {
         Item::Box {
             rect,
             label,
             colour,
         } => paint_box(painter, rect, label, *colour, alpha),
-        Item::Polygon { points, colour } => paint_polygon(painter, points, *colour, alpha),
-        Item::MaskSpans { spans, colour } => paint_mask_spans(painter, spans, *colour, alpha),
+        Item::Text { rect, string, .. } => paint_text(painter, rect, string, alpha),
         _ => {}
     }
 }
@@ -93,7 +100,6 @@ fn paint_area(painter: &Painter, item: &Item, alpha: f32) {
 fn paint_mark(painter: &Painter, item: &Item, alpha: f32) {
     match item {
         Item::Point { pos, label, colour } => paint_point(painter, *pos, label, *colour, alpha),
-        Item::Text { rect, string, .. } => paint_text(painter, rect, string, alpha),
         Item::Line { from, to, label } => paint_line(painter, *from, *to, label, alpha),
         _ => {}
     }
@@ -102,9 +108,14 @@ fn paint_mark(painter: &Painter, item: &Item, alpha: f32) {
 /// Draw a box with a 2 px stroke and its label above it.
 pub fn paint_box(painter: &Painter, rect: &ViewRect, label: &str, colour: Rgb, alpha: f32) {
     let area = rect_of(rect);
-    let stroke = Stroke::new(BOX_STROKE, tint(colour, 255, alpha));
-    painter.rect_stroke(area, 0.0, stroke, StrokeKind::Inside);
-    label_at(painter, area.min, label, tint(colour, 255, alpha));
+    let colour = tint(colour, 255, alpha);
+    painter.rect_stroke(
+        area,
+        0.0,
+        Stroke::new(BOX_STROKE, colour),
+        StrokeKind::Inside,
+    );
+    label_at(painter, area.min, label, colour);
 }
 
 /// Draw a polygon mask with a light fill and a thin outline.
@@ -128,9 +139,14 @@ pub fn paint_mask_spans(painter: &Painter, spans: &[ViewRect], colour: Rgb, alph
 /// Draw a point as a dot with its label.
 pub fn paint_point(painter: &Painter, at: ViewPoint, label: &str, colour: Rgb, alpha: f32) {
     let centre = pos(at);
-    painter.circle_filled(centre, POINT_RADIUS, tint(colour, 255, alpha));
-    let corner = centre + vec2(POINT_RADIUS, -POINT_RADIUS);
-    label_at(painter, corner, label, tint(colour, 255, alpha));
+    let colour = tint(colour, 255, alpha);
+    painter.circle_filled(centre, POINT_RADIUS, colour);
+    label_at(
+        painter,
+        centre + vec2(POINT_RADIUS, -POINT_RADIUS),
+        label,
+        colour,
+    );
 }
 
 /// Draw an OCR text box with a dashed thin stroke, and the string above it.
@@ -182,7 +198,7 @@ pub fn paint_notes(ui: &Ui, video: Rect, notes: &[String], alpha: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::run_shapes;
+    use crate::testing::{count, run_shapes, texts};
     use egui::Context;
 
     const RED: Rgb = Rgb(200, 10, 10);
@@ -198,18 +214,6 @@ mod tests {
     /// Run a painter function headless and return its shapes.
     fn shapes(draw: impl Fn(&Painter)) -> Vec<Shape> {
         run_shapes(&Context::default(), |ui| draw(ui.painter()))
-    }
-
-    fn texts(shapes: &[Shape]) -> Vec<String> {
-        let text = |s: &Shape| match s {
-            Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        };
-        shapes.iter().filter_map(text).collect()
-    }
-
-    fn count(shapes: &[Shape], keep: fn(&Shape) -> bool) -> usize {
-        shapes.iter().filter(|s| keep(s)).count()
     }
 
     fn overlay(items: Vec<Item>, alpha: f32) -> Overlay {
@@ -356,7 +360,8 @@ mod tests {
             label: "b".into(),
             colour: RED,
         };
-        assert_eq!(shapes(|p| paint_area(p, &point, 1.0)).len(), 0);
+        assert_eq!(shapes(|p| paint_mask(p, &point, 1.0)).len(), 0);
+        assert_eq!(shapes(|p| paint_framed(p, &point, 1.0)).len(), 0);
         assert_eq!(shapes(|p| paint_mark(p, &boxed, 1.0)).len(), 0);
     }
 
