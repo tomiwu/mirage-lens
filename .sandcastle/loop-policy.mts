@@ -267,3 +267,31 @@ export function isTransientNetError(text: string): boolean {
     text,
   );
 }
+
+/** At most this many `gh run rerun --failed` calls for one head SHA. After that, a failure is a real failure. */
+export const MAX_INFRA_RERUNS = 3;
+
+const CAPACITY_LINE = /not acquired by Runner|capacity constraints/i;
+
+/** True when the annotation text shows a runner-capacity fault and nothing else. */
+export function isCapacityOnly(annotations: string): boolean {
+  const lines = annotations.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
+  return lines.length > 0 && lines.every((l) => CAPACITY_LINE.test(l));
+}
+
+export type FailedCheck = { name: string; annotations: string };
+
+/**
+ * infra: every failed check failed only because of runner acquisition or capacity, and a rerun is left.
+ * real: a code failure, or the reruns for this head SHA are used up.
+ */
+export function classifyCiFailure(failed: FailedCheck[], rerunsSoFar: number): "infra" | "real" {
+  if (failed.length === 0) return "real";
+  if (!failed.every((f) => isCapacityOnly(f.annotations))) return "real";
+  return rerunsSoFar < MAX_INFRA_RERUNS ? "infra" : "real";
+}
+
+/** The workflow run id in a check-run details URL, or undefined. */
+export function runIdOf(detailsUrl: string): string | undefined {
+  return /\/actions\/runs\/(\d+)/.exec(detailsUrl)?.[1];
+}

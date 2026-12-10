@@ -13,9 +13,9 @@
 import * as sandcastle from "@ai-hero/sandcastle";
 import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { CLAUDE_LIMIT, NET_BACKOFF_SECONDS, effortFor, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { CLAUDE_LIMIT, NET_BACKOFF_SECONDS, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -276,10 +276,10 @@ async function runChecks(sandbox: sandcastle.Sandbox): Promise<{ ok: boolean; lo
 }
 
 // ---------- GitHub gate on the exact head SHA ----------
-interface CheckRun { name: string; status: string; conclusion: string | null; id: number }
+interface CheckRun { name: string; status: string; conclusion: string | null; id: number; details_url: string }
 function checkRuns(sha: string): CheckRun[] {
   const raw = sh("gh", ["api", `repos/${REPO}/commits/${sha}/check-runs?per_page=100`, "--jq",
-    "[.check_runs[] | {name, status, conclusion, id}]"]);
+    "[.check_runs[] | {name, status, conclusion, id, details_url}]"]);
   return JSON.parse(raw) as CheckRun[];
 }
 function annotationsText(sha: string): string {
@@ -291,6 +291,34 @@ function annotationsText(sha: string): string {
   }
   return runs.map((r) => tryRun("gh", ["api", `repos/${REPO}/check-runs/${r.id}/annotations`, "--jq", ".[].message"]).out).join("\n").slice(0, 2000);
 }
+
+// ---------- runner-capacity failures ----------
+// GitHub sometimes cancels a queued macOS job: "not acquired by Runner ... capacity constraints".
+// That is not a code failure. Rerun the failed jobs (at most MAX_INFRA_RERUNS per head SHA) instead of a CI fixer.
+const RERUNS_FILE = join(dirname(STATUS_FILE), `${PROJECT}-ci-reruns.json`);
+// Per head SHA: how many reruns were requested, and the failed check-run ids that a rerun already covered.
+// The old cancelled check runs stay "latest" until the rerun creates new ones, so they must not trigger a second rerun.
+interface RerunRecord { count: number; ids: number[] }
+function rerunRecord(sha: string): RerunRecord {
+  try {
+    return (JSON.parse(readFileSync(RERUNS_FILE, "utf8")) as Record<string, RerunRecord>)[sha] ?? { count: 0, ids: [] };
+  } catch {
+    return { count: 0, ids: [] };
+  }
+}
+function saveRerunRecord(sha: string, rec: RerunRecord): void {
+  let all: Record<string, RerunRecord> = {};
+  try {
+    all = JSON.parse(readFileSync(RERUNS_FILE, "utf8")) as Record<string, RerunRecord>;
+  } catch {
+    all = {};
+  }
+  all[sha] = rec;
+  writeFileSync(`${RERUNS_FILE}.new`, JSON.stringify(all));
+  renameSync(`${RERUNS_FILE}.new`, RERUNS_FILE);
+}
+const annotationsOf = (r: CheckRun): string =>
+  tryRun("gh", ["api", `repos/${REPO}/check-runs/${r.id}/annotations`, "--jq", ".[].message"]).out;
 
 type Gate = { state: "success" } | { state: "failed"; names: string[]; log: string } | { state: "blocker"; why: string } | { state: "timeout" };
 async function waitForGate(sha: string): Promise<Gate> {
@@ -309,7 +337,24 @@ async function waitForGate(sha: string): Promise<Gate> {
     }
     const latest = REQUIRED_CHECKS.map((n) => runs.filter((r) => r.name === n).sort((a, b) => b.id - a.id)[0]);
     const failed = latest.filter((r) => r && r.status === "completed" && !["success", "skipped"].includes(`${r.conclusion}`));
-    if (failed.length) return { state: "failed", names: failed.map((r) => r.name), log: failedLog(failed, sha) };
+    if (failed.length) {
+      const rec = rerunRecord(sha);
+      const kind = classifyCiFailure(failed.map((r) => ({ name: r.name, annotations: annotationsOf(r) })), rec.count);
+      if (kind === "infra") {
+        if (failed.every((r) => rec.ids.includes(r.id))) continue; // A rerun already covers these check runs. Wait for the new ones.
+        const runId = runIdOf(failed[0].details_url);
+        const runStatus = runId ? tryRun("gh", ["api", `repos/${REPO}/actions/runs/${runId}`, "--jq", ".status"]).out : "";
+        if (!runId || runStatus !== "completed") {
+          // Another job of the same run is still queued. Rerun only after the run completes.
+          continue;
+        }
+        const rr = tryRun("gh", ["run", "rerun", runId, "--failed"]);
+        if (rr.ok) saveRerunRecord(sha, { count: rec.count + 1, ids: failed.map((r) => r.id) });
+        console.log(`CI infrastructure failure (${failed.map((r) => r.name).join(", ")}): runner capacity. Rerun ${rec.count + (rr.ok ? 1 : 0)} of ${MAX_INFRA_RERUNS} for run ${runId}: ${rr.ok ? "requested" : rr.out.slice(0, 160)}. No CI fixer, no ci_failed event.`);
+        continue;
+      }
+      return { state: "failed", names: failed.map((r) => r.name), log: failedLog(failed, sha) };
+    }
     if (latest.every((r) => r && r.status === "completed")) return { state: "success" };
     // No job started after 5 minutes, or a billing/plan annotation: this is a blocker, not a code failure.
     if (Date.now() - startedAt > 5 * 60_000 && latest.every((r) => !r)) return { state: "blocker", why: "no required job started" };
