@@ -3,7 +3,6 @@
 //! All coordinates use the 0-1000 scale of the model. Nothing here divides by the frame size.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -74,50 +73,27 @@ impl Rle {
     }
 
     /// Return the foreground runs of each row, sorted by row and then by start column.
+    ///
+    /// Runs after the last pixel of the bitmap are ignored.
     pub fn spans(&self) -> Vec<Span> {
-        let mut open = BTreeMap::new();
-        let mut done = Vec::new();
-        for (start, end) in self.foreground_runs() {
-            for (col, rows) in self.column_pieces(start, end) {
-                for row in rows {
-                    add_pixel(&mut open, &mut done, row, col);
-                }
-            }
-        }
-        done.extend(open.into_values());
-        done.sort_by_key(|span| (span.row, span.x_start));
-        done
-    }
-
-    /// Return the pixel ranges `start..end` of the foreground runs.
-    fn foreground_runs(&self) -> Vec<(u64, u64)> {
-        let mut position = 0_u64;
-        let mut runs = Vec::new();
-        for (index, &count) in self.counts.iter().enumerate() {
-            let end = position + u64::from(count);
-            if index % 2 == 1 {
-                runs.push((position, end));
-            }
-            position = end;
-        }
-        runs
-    }
-
-    /// Cut a pixel range into pieces. Each piece lies in one column.
-    fn column_pieces(&self, start: u64, end: u64) -> Vec<(u32, Range<u32>)> {
         let height = u64::from(self.height);
-        let mut pieces = Vec::new();
-        let mut position = start;
-        while position < end && height > 0 {
-            let col = position / height;
-            let stop = end.min((col + 1) * height);
-            pieces.push((
-                clamp(col),
-                clamp(position % height)..clamp(stop - col * height),
-            ));
-            position = stop;
-        }
-        pieces
+        let mut pixels: Vec<(u32, u32)> = self
+            .foreground_pixels()
+            .map(|p| (clamp(p % height), clamp(p / height)))
+            .collect();
+        pixels.sort_unstable();
+        pixels.into_iter().fold(Vec::new(), add_pixel)
+    }
+
+    /// Return the column-major index of each foreground pixel inside the bitmap.
+    fn foreground_pixels(&self) -> impl Iterator<Item = u64> {
+        let total = u64::from(self.height) * u64::from(self.width);
+        let runs = self.counts.iter().scan(0_u64, move |position, &count| {
+            let start = *position;
+            *position += u64::from(count);
+            Some(start..(*position).min(total))
+        });
+        runs.skip(1).step_by(2).flatten()
     }
 }
 
@@ -126,19 +102,17 @@ fn clamp(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-/// Add the pixel `(row, col)`. The columns arrive in rising order.
-fn add_pixel(open: &mut BTreeMap<u32, Span>, done: &mut Vec<Span>, row: u32, col: u32) {
-    match open.get_mut(&row) {
-        Some(span) if span.x_end == col => span.x_end += 1,
-        _ => {
-            let span = Span {
-                row,
-                x_start: col,
-                x_end: col.saturating_add(1),
-            };
-            done.extend(open.insert(row, span));
-        }
+/// Add the pixel `(row, col)` to the last span, or start a new span. The pixels arrive sorted.
+fn add_pixel(mut spans: Vec<Span>, (row, col): (u32, u32)) -> Vec<Span> {
+    match spans.last_mut() {
+        Some(span) if span.row == row && span.x_end == col => span.x_end += 1,
+        _ => spans.push(Span {
+            row,
+            x_start: col,
+            x_end: col + 1,
+        }),
     }
+    spans
 }
 
 /// The mask of an object.
@@ -300,6 +274,18 @@ mod tests {
     fn spans_of_an_empty_mask_are_empty() {
         let spans: Vec<Span> = Vec::new();
         assert_eq!(rle(4, 3, &[12]).spans(), spans);
+    }
+
+    #[test]
+    fn spans_ignore_runs_after_the_last_pixel() {
+        // The runs add up to 6, but the bitmap has only 2 pixels.
+        assert_eq!(rle(1, 2, &[0, 6]).spans(), vec![span(0, 0, 2)]);
+    }
+
+    #[test]
+    fn spans_at_the_last_column_do_not_overflow() {
+        let spans = rle(1, u32::MAX, &[u32::MAX - 1, 3]).spans();
+        assert_eq!(spans, vec![span(0, u32::MAX - 1, u32::MAX)]);
     }
 
     #[test]
