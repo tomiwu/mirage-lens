@@ -15,10 +15,9 @@ done
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Write the temporary crate. Argument 1 is "with-untested" or "tested-only".
+# Write the temporary crate for one variant: "with-untested" or "tested-only".
 make_crate() {
-  local dir="$1" variant="$2"
-  rm -rf "$dir"
+  local variant="$1" dir="$work/$1"
   mkdir -p "$dir/src"
   cp "$root/rust-toolchain.toml" "$dir/rust-toolchain.toml"
   cat >"$dir/Cargo.toml" <<'TOML'
@@ -59,22 +58,22 @@ RUST
 }
 
 # Run coverage and the CRAP gate on one variant. Return the exit code of the gate.
+# "set -e" is off inside an "if" condition, so the commands are joined with "&&".
 run_gate() {
-  local dir="$1" variant="$2" log="$work/$2.log"
-  make_crate "$dir" "$variant"
+  local variant="$1" log="$work/$1.log"
+  make_crate "$variant"
   (
-    cd "$dir"
-    export CARGO_TARGET_DIR="$work/target-$variant"
-    cargo llvm-cov --offline --lcov --output-path lcov.info >"$log" 2>&1
-    cargo crap --lcov lcov.info --missing pessimistic --fail-above \
-      --threshold "$CRAP_THRESHOLD" >>"$log" 2>&1
-  ) && return 0
-  return 1
+    cd "$work/$variant" \
+      && export CARGO_TARGET_DIR="$work/target-$variant" \
+      && cargo llvm-cov --offline --lcov --output-path lcov.info >"$log" 2>&1 \
+      && cargo crap --lcov lcov.info --missing pessimistic --fail-above \
+        --threshold "$CRAP_THRESHOLD" >>"$log" 2>&1
+  )
 }
 
 failures=0
 
-if run_gate "$work/crate-a" with-untested; then
+if run_gate with-untested; then
   echo "FAIL: the gate passed for a function with CC 2 and no test" >&2
   failures=$((failures + 1))
 elif ! grep -q "✗.*untested_clamp" "$work/with-untested.log" \
@@ -86,7 +85,7 @@ else
   echo "ok: the gate fails for a function with CC 2 and no test"
 fi
 
-if run_gate "$work/crate-b" tested-only; then
+if run_gate tested-only; then
   echo "ok: the gate passes when every function is tested"
 else
   echo "FAIL: the gate failed for a crate with only a tested function" >&2

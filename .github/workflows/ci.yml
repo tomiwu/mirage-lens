@@ -54,7 +54,11 @@ jobs:
       - name: Cache cargo tools
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin
+          # The tracker files let "cargo install" see the cached tools as installed.
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
           key: cargo-tools-${{ runner.os }}-llvm-cov-0.9.4-crap-0.11.0
       - name: Install cargo-llvm-cov and cargo-crap
         run: cargo install --locked cargo-llvm-cov@0.9.4 cargo-crap@0.11.0
@@ -81,7 +85,11 @@ jobs:
       - name: Cache cargo tools
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin
+          # The tracker files let "cargo install" see the cached tools as installed.
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
           key: cargo-tools-${{ runner.os }}-llvm-cov-0.9.4-crap-0.11.0
       - name: Install cargo-llvm-cov and cargo-crap
         run: cargo install --locked cargo-llvm-cov@0.9.4 cargo-crap@0.11.0
