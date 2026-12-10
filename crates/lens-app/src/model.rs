@@ -43,10 +43,18 @@ impl FormField {
     /// Add this field to a form.
     fn add_to(&self, form: Form) -> Result<Form, TaskError> {
         match self {
-            Self::Choice { name, options } => Ok(form.choice(name, options.iter().cloned())),
             Self::Count { name, min, max } => form.count(name, *min, *max),
-            Self::Text { name, max_length } => Ok(form.text(name, *max_length)),
             Self::Bbox { name, of } => form.bbox(name, of),
+            unchecked => Ok(unchecked.add_unchecked(form)),
+        }
+    }
+
+    /// Add a `Choice` or a `Text` field. These kinds cannot fail. `add_to` adds the other kinds.
+    fn add_unchecked(&self, form: Form) -> Form {
+        match self {
+            Self::Choice { name, options } => form.choice(name, options.iter().cloned()),
+            Self::Text { name, max_length } => form.text(name, *max_length),
+            Self::Count { .. } | Self::Bbox { .. } => form,
         }
     }
 }
@@ -222,9 +230,7 @@ impl PanelModel {
         let language = (!self.language.is_empty()).then_some(self.language.as_str());
         let options = try_set(self.base_options(), self.conf, TaskOptions::with_conf)?;
         let options = try_set(options, self.text_conf, TaskOptions::with_text_conf)?;
-        try_set(options, language, |options, text| {
-            options.with_language(text)
-        })
+        try_set(options, language, TaskOptions::with_language)
     }
 
     fn to_form(&self) -> Result<Option<Form>, TaskError> {
@@ -439,6 +445,16 @@ mod tests {
             model.to_request(),
             Err(TaskError::InvalidCountRange { .. })
         ));
+    }
+
+    #[test]
+    fn add_unchecked_leaves_the_checked_kinds_to_add_to() {
+        let count = FormField::Count {
+            name: "n".to_owned(),
+            min: 0,
+            max: 1,
+        };
+        assert_eq!(count.add_unchecked(Form::new()), Form::new());
     }
 
     #[test]

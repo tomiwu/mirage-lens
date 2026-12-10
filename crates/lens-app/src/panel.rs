@@ -54,9 +54,7 @@ pub fn show_task_panel(ui: &mut Ui, model: &mut PanelModel) -> bool {
         "Sections",
         &SECTION_ROWS,
         PanelModel::has_section,
-        |m, s| {
-            m.toggle_section(s);
-        },
+        PanelModel::toggle_section,
         model,
     );
     changed |= check_rows(
@@ -64,9 +62,7 @@ pub fn show_task_panel(ui: &mut Ui, model: &mut PanelModel) -> bool {
         "Fields",
         &FIELD_ROWS,
         PanelModel::has_field,
-        |m, f| {
-            m.toggle_field(f);
-        },
+        PanelModel::toggle_field,
         model,
     );
     changed |= mask_format_combo(ui, model);
@@ -139,25 +135,14 @@ fn mask_format_combo(ui: &mut Ui, model: &mut PanelModel) -> bool {
     changed
 }
 
-/// Draw a slider from 0 to 1. Return the new value when the user moved it.
-fn unit_slider(ui: &mut Ui, label: &str, value: Option<f64>) -> Option<f64> {
+/// Draw a slider from 0 to 1. Set the value and return `true` when the user moved it.
+fn unit_slider(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
     let mut shown = value.unwrap_or(SLIDER_START);
     let moved = ui
         .add(Slider::new(&mut shown, 0.0..=1.0).text(label))
         .changed();
-    moved.then_some(shown)
-}
-
-fn conf_slider(ui: &mut Ui, model: &mut PanelModel) -> bool {
-    let moved = unit_slider(ui, "Confidence", model.conf);
-    model.conf = moved.or(model.conf);
-    moved.is_some()
-}
-
-fn text_conf_slider(ui: &mut Ui, model: &mut PanelModel) -> bool {
-    let moved = unit_slider(ui, "Text confidence", model.text_conf);
-    model.text_conf = moved.or(model.text_conf);
-    moved.is_some()
+    *value = moved.then_some(shown).or(*value);
+    moved
 }
 
 fn max_objects_box(ui: &mut Ui, model: &mut PanelModel) -> bool {
@@ -176,8 +161,8 @@ fn max_objects_box(ui: &mut Ui, model: &mut PanelModel) -> bool {
 
 fn sliders(ui: &mut Ui, model: &mut PanelModel) -> bool {
     ui.separator();
-    let mut changed = conf_slider(ui, model);
-    changed |= text_conf_slider(ui, model);
+    let mut changed = unit_slider(ui, "Confidence", &mut model.conf);
+    changed |= unit_slider(ui, "Text confidence", &mut model.text_conf);
     changed |= max_objects_box(ui, model);
     changed
 }

@@ -68,10 +68,10 @@ mod tests {
         for (index, (_, access)) in DRAW_ROWS.iter().enumerate() {
             let mut toggles = DrawToggles::default();
             *access(&mut toggles) = false;
-            let mut off = 0;
-            for (_, other) in &DRAW_ROWS {
-                off += usize::from(!*other(&mut toggles));
-            }
+            let off = DRAW_ROWS
+                .iter()
+                .filter(|(_, other)| !*other(&mut toggles))
+                .count();
             assert_eq!(off, 1, "row {index} must change one toggle");
         }
     }
