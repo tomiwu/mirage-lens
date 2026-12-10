@@ -94,7 +94,6 @@ struct RawRle {
 #[derive(Deserialize)]
 struct RawAnswer {
     value: Value,
-    #[serde(default)]
     probability: Option<f32>,
     #[serde(default)]
     probabilities: BTreeMap<String, f32>,
@@ -130,7 +129,7 @@ fn convert_form(
 }
 
 fn form_answer(name: &str, raw: RawAnswer) -> Result<FormAnswer, ParseError> {
-    let value = answer_value(&raw.value).ok_or_else(|| ParseError::BadAnswer(name.to_owned()))?;
+    let value = answer_value(raw.value).ok_or_else(|| ParseError::BadAnswer(name.to_owned()))?;
     Ok(FormAnswer {
         value,
         probability: raw.probability,
@@ -138,16 +137,16 @@ fn form_answer(name: &str, raw: RawAnswer) -> Result<FormAnswer, ParseError> {
     })
 }
 
-fn answer_value(value: &Value) -> Option<AnswerValue> {
+fn answer_value(value: Value) -> Option<AnswerValue> {
     match value {
-        Value::String(text) => Some(AnswerValue::Label(text.clone())),
+        Value::String(text) => Some(AnswerValue::Label(text)),
         Value::Array(_) => box_value(value),
         other => other.as_i64().map(AnswerValue::Count),
     }
 }
 
-fn box_value(value: &Value) -> Option<AnswerValue> {
-    let numbers: Vec<f32> = serde_json::from_value(value.clone()).ok()?;
+fn box_value(value: Value) -> Option<AnswerValue> {
+    let numbers: Vec<f32> = serde_json::from_value(value).ok()?;
     Rect::try_from(numbers).ok().map(AnswerValue::Box)
 }
 
