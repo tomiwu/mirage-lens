@@ -22,7 +22,7 @@ The owner can veto each decision. A veto changes this file and the affected issu
 | PS3 | Fine-grained PAT for this one repository only. Contents, Issues, Pull requests, Workflows, Administration and Actions, all read/write. The owner supplies it later in a masked field. | Blueprint rule. The loop needs it. |
 | PS4 | Other secrets: the loop webhook URL and key, and the Claude Code token. | The loop needs them. They never enter the repository. |
 | PS5 | Rust stable 1.100.x (`rust-toolchain.toml` channel `1.100`), edition 2024. `eframe` and `egui` 0.38.0. `retina` 0.4.22 for RTSP. `openh264` 0.9.10 for H.264 decoding. `cactus-rs` and `cactus-sys` 0.3.0 for the Mirage engine. | Newest stable versions on 2026-12-10. See section 7. |
-| PS6 | CI on `macos-14` and one Linux job. Required jobs: `fmt`, `clippy`, `test`, `crap`, `linux-core`. `crap` uses `cargo-llvm-cov` 0.9.4 and `cargo-crap` 0.11.0. Every function must have CRAP below 6. No "skip if missing" step. CI uses fakes only. | Blueprint rule and owner instruction. |
+| PS6 | CI on `macos-15` and one Linux job. Required jobs: `fmt`, `clippy`, `test`, `crap`, `linux-core`. `crap` uses `cargo-llvm-cov` 0.9.4 and `cargo-crap` 0.11.0. Every function must have CRAP below 6. No "skip if missing" step. CI uses fakes only. | Blueprint rule and owner instruction. |
 | D1 | Target device: MacBook Air with M1 chip, macOS arm64. 8 GB RAM is assumed (not verified). | Owner fact. The probe issue checks it. |
 | D2 | First live test: on the owner's camera network. The camera is read-only. At most 2 login tries per device. | Safety rule. |
 | D3 | The RTSP URL and the credentials come from a local, git-ignored config file. The repository holds no real IP address, no credential, no hotel data and no camera image. Tests use invented data (`192.0.2.x`) and generated frames. | Public repository. |
@@ -107,7 +107,7 @@ Budget (targets, not yet measured):
 
 ## 8. Limits (A0.3)
 
-- GitHub Actions on a public repository: standard runners, including `macos-14`, are free. Jobs run at most 6 hours.
+- GitHub Actions on a public repository: standard runners, including `macos-15`, are free. Jobs run at most 6 hours.
 - The loop box has about 23 GB free disk. The loop image is about 3-4 GB. One loop worker only (`LOOP_WORKERS=1`).
 - The agent idle timeout is 600 s: the loop agent has no web search. Put versions in issue text.
 - Hugging Face hosts the engine and the weights. No Hugging Face login is needed.
@@ -132,10 +132,10 @@ Rules for every test in this repository.
 
 | Gate | Where | What |
 |---|---|---|
-| `fmt` | macos-14 | `cargo fmt --all --check` |
-| `clippy` | macos-14 | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
-| `test` | macos-14 | `cargo test --workspace --locked` |
-| `crap` | macos-14 | `cargo llvm-cov` then `cargo crap` with threshold 5.99 over the whole workspace |
+| `fmt` | macos-15 | `cargo fmt --all --check` |
+| `clippy` | macos-15 | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| `test` | macos-15 | `cargo test --workspace --locked` |
+| `crap` | macos-15 | `cargo llvm-cov` then `cargo crap` with threshold 5.99 over the whole workspace |
 | `linux-core` | ubuntu-latest | the same four steps, for every crate except `lens-viewer` |
 | local (loop, Linux) | Sandcastle container | `scripts/precommit.sh` (scope `core`) |
 | local (Mac) | the owner's Mac | `scripts/precommit.sh` (scope `all`) |

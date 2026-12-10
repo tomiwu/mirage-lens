@@ -37,4 +37,4 @@ Run `scripts/precommit.sh`. It runs fmt, clippy (`-D warnings`), test, coverage 
 
 ## Merge gate
 
-GATE=github. The five required checks on `main` are `fmt`, `clippy`, `test`, `crap` (macos-14) and `linux-core` (ubuntu-latest). The loop squash-merges when all five succeed on the exact head commit. Nobody uses an admin override.
+GATE=github. The five required checks on `main` are `fmt`, `clippy`, `test`, `crap` (macos-15) and `linux-core` (ubuntu-latest). The loop squash-merges when all five succeed on the exact head commit. Nobody uses an admin override.

@@ -46,10 +46,10 @@ cargo install --locked cargo-llvm-cov@0.9.4 cargo-crap@0.11.0
 
 CI has five jobs. All five must pass before a merge to `main`.
 
-- `fmt` (macos-14): `cargo fmt --all --check`.
-- `clippy` (macos-14): clippy with `-D warnings` on the whole workspace.
-- `test` (macos-14): `cargo test` on the whole workspace.
-- `crap` (macos-14): coverage, then CRAP below 6 for every function.
+- `fmt` (macos-15): `cargo fmt --all --check`.
+- `clippy` (macos-15): clippy with `-D warnings` on the whole workspace.
+- `test` (macos-15): `cargo test` on the whole workspace.
+- `crap` (macos-15): coverage, then CRAP below 6 for every function.
 - `linux-core` (ubuntu-latest): `scripts/precommit.sh` for the core crates, then `scripts/crap-selftest.sh`.
 
 `scripts/crap-selftest.sh` proves that the CRAP gate fails on a function with CC 2 and no test.
