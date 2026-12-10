@@ -7,6 +7,9 @@ import {
   effortFor,
   isFormatOnlyFailure,
   isTransientNetError,
+  classifyCiFailure,
+  isCapacityOnly,
+  runIdOf,
   limitWait,
   nextAgentAfterStall,
   parseResetAt,
@@ -194,6 +197,18 @@ check("net: HTTP 504 is transient", isTransientNetError("gh: HTTP 504: Gateway T
 check("net: TLS handshake timeout is transient", isTransientNetError("net/http: TLS handshake timeout"));
 check("net: HTTP 404 is not transient", !isTransientNetError("gh: Not Found (HTTP 404)"));
 check("net: merge conflict is not transient", !isTransientNetError("Pull request is not mergeable"));
+
+const CAP = "The job was not acquired by Runner of type hosted even after multiple attempts\nDue to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.";
+check("capacity: the runner-acquisition annotation is capacity-only", isCapacityOnly(CAP));
+check("capacity: empty text is not capacity-only", !isCapacityOnly(""));
+check("capacity: a test failure line makes it not capacity-only", !isCapacityOnly(`${CAP}\nassertion failed: left == right`));
+check("classify: all failed checks capacity, no rerun yet -> infra", classifyCiFailure([{ name: "test", annotations: CAP }], 0) === "infra");
+check("classify: two failed checks, both capacity -> infra", classifyCiFailure([{ name: "test", annotations: CAP }, { name: "fmt", annotations: CAP }], 2) === "infra");
+check("classify: one real failure among capacity -> real", classifyCiFailure([{ name: "test", annotations: CAP }, { name: "fmt", annotations: "cargo fmt failed" }], 0) === "real");
+check("classify: after 3 reruns -> real", classifyCiFailure([{ name: "test", annotations: CAP }], 3) === "real");
+check("classify: no failed check -> real", classifyCiFailure([], 0) === "real");
+check("runIdOf: reads the run id", runIdOf("https://github.com/tomiwu/mirage-lens/actions/runs/48588120277/job/149300176654") === "48588120277");
+check("runIdOf: other URL is undefined", runIdOf("https://example.com/x") === undefined);
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
