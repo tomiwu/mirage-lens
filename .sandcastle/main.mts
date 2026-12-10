@@ -317,7 +317,7 @@ async function handleIssue(issue: Issue): Promise<boolean> {
   const existing = JSON.parse(sh("gh", ["pr", "list", "--state", "open", "--json", "url,headRefName"]))
     .find((p: { headRefName: string }) => p.headRefName.startsWith(`sandcastle/issue-${issue.number}-`)) as { url: string; headRefName: string } | undefined;
   const branch = existing?.headRefName ?? `sandcastle/issue-${issue.number}-${Date.now()}`;
-  const args = { PROJECT, ISSUE: String(issue.number), BRANCH: branch, TARGET_BRANCH: "main" };
+  const args = { PROJECT, ISSUE: String(issue.number), BRANCH: branch };
   let url = existing?.url ?? "";
   if (existing) {
     console.log(`Resume the open PR ${url}.`);
