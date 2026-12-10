@@ -77,12 +77,12 @@ impl Rle {
     /// Runs after the last pixel of the bitmap are ignored.
     pub fn spans(&self) -> Vec<Span> {
         let height = u64::from(self.height);
-        let mut pixels: Vec<(u32, u32)> = self
-            .foreground_pixels()
-            .map(|p| (clamp(p % height), clamp(p / height)))
-            .collect();
-        pixels.sort_unstable();
-        pixels.into_iter().fold(Vec::new(), add_pixel)
+        let mut rows: BTreeMap<u32, Vec<Span>> = BTreeMap::new();
+        for p in self.foreground_pixels() {
+            let row = clamp(p % height);
+            add_pixel(rows.entry(row).or_default(), row, clamp(p / height));
+        }
+        rows.into_values().flatten().collect()
     }
 
     /// Return the column-major index of each foreground pixel inside the bitmap.
@@ -102,17 +102,18 @@ fn clamp(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-/// Add the pixel `(row, col)` to the last span, or start a new span. The pixels arrive sorted.
-fn add_pixel(mut spans: Vec<Span>, (row, col): (u32, u32)) -> Vec<Span> {
+/// Add the pixel at `col` to the last span of `row`, or start a new span.
+///
+/// The pixels arrive in column-major order, so the columns of one row increase.
+fn add_pixel(spans: &mut Vec<Span>, row: u32, col: u32) {
     match spans.last_mut() {
-        Some(span) if span.row == row && span.x_end == col => span.x_end += 1,
+        Some(span) if span.x_end == col => span.x_end += 1,
         _ => spans.push(Span {
             row,
             x_start: col,
             x_end: col + 1,
         }),
     }
-    spans
 }
 
 /// The mask of an object.
@@ -272,8 +273,7 @@ mod tests {
 
     #[test]
     fn spans_of_an_empty_mask_are_empty() {
-        let spans: Vec<Span> = Vec::new();
-        assert_eq!(rle(4, 3, &[12]).spans(), spans);
+        assert_eq!(rle(4, 3, &[12]).spans(), Vec::<Span>::new());
     }
 
     #[test]
@@ -290,7 +290,6 @@ mod tests {
 
     #[test]
     fn spans_of_zero_height_do_not_panic() {
-        let spans: Vec<Span> = Vec::new();
-        assert_eq!(rle(0, 3, &[0, 5]).spans(), spans);
+        assert_eq!(rle(0, 3, &[0, 5]).spans(), Vec::<Span>::new());
     }
 }
