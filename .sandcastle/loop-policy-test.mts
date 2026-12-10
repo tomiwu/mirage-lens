@@ -12,6 +12,8 @@ import {
   runIdOf,
   mergeAllowed,
   needsReReview,
+  conflictAction,
+  isConflicting,
   reviewVerdict,
   limitWait,
   nextAgentAfterStall,
@@ -230,6 +232,15 @@ check("re-review: approved for this head, no", !needsReReview({ verdict: "approv
 check("re-review: changes for this head, no", !needsReReview({ verdict: "changes", sha: "abc" }, "abc"));
 
 check("re-review: only one re-review per head", !needsReReview({ verdict: "none", sha: "abc", rereviews: 1 }, "abc"));
+
+check("conflict: mergeable CONFLICTING", isConflicting("CONFLICTING", "DIRTY"));
+check("conflict: mergeStateStatus DIRTY", isConflicting("UNKNOWN", "DIRTY"));
+check("conflict: UNKNOWN is not a conflict", !isConflicting("UNKNOWN", "UNKNOWN"));
+check("conflict: MERGEABLE BLOCKED is not a conflict", !isConflicting("MERGEABLE", "BLOCKED"));
+check("conflict action: first attempt fixes", conflictAction(true, 0) === "fix");
+check("conflict action: second attempt fixes", conflictAction(true, 1) === "fix");
+check("conflict action: after 2 attempts blocker", conflictAction(true, 2) === "blocker");
+check("conflict action: no conflict", conflictAction(false, 0) === "none");
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
