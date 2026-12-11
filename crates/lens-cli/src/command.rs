@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     use crate::args::Command;
     use crate::args::parse_args;
-    use std::path::Path;
+    use crate::frames::tests::{temp_dir, write_png};
 
     fn bench_args(line: &str) -> BenchArgs {
         let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
@@ -86,15 +86,9 @@ mod tests {
 
     /// A folder with two generated PNG files.
     fn image_dir(tag: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("mirage-lens-cmd-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a.png", "b.png"] {
-            image::RgbImage::from_pixel(4, 3, image::Rgb([9, 8, 7]))
-                .save(Path::new(&dir).join(name))
-                .unwrap();
-        }
+        let dir = temp_dir(tag);
+        write_png(&dir.join("a.png"));
+        write_png(&dir.join("b.png"));
         dir
     }
 
@@ -147,7 +141,7 @@ mod tests {
         assert_eq!(json["report"]["preset"], "full");
         assert_eq!(json["report"]["passes"], 100);
         assert_eq!(json["report"]["timeline"][0]["median_ms"], 5.0);
-        assert!(!text.contains("mirage-lens-cmd"), "{text}");
+        assert!(!text.contains("mirage-lens-cli"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

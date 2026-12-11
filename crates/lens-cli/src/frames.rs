@@ -47,14 +47,14 @@ fn image_paths(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
 
 /// Decode one file. The error holds the file name and not the folder.
 fn decode_file(id: u64, path: &Path) -> Result<Frame, CliError> {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
-    let decode = |error: image::ImageError| CliError::Decode {
-        name: name.clone().unwrap_or_default(),
+    let image = image::open(path).map_err(|error| CliError::Decode {
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         reason: error.to_string(),
-    };
-    frame_from_image(id, image::open(path).map_err(decode)?)
+    })?;
+    frame_from_image(id, image)
 }
 
 /// Read every PNG and JPEG file of `dir` as a frame. Frame ids count from 1 in the order of the
@@ -71,11 +71,11 @@ pub fn load_frames(dir: &Path) -> Result<Vec<Frame>, CliError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A fresh empty folder in the temp directory.
-    fn temp_dir(tag: &str) -> PathBuf {
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("mirage-lens-cli-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -84,7 +84,7 @@ mod tests {
     }
 
     /// Write a small generated PNG: a 3 x 2 gradient.
-    fn write_png(path: &Path) {
+    pub(crate) fn write_png(path: &Path) {
         let image = image::RgbImage::from_fn(3, 2, |x, y| {
             image::Rgb([
                 u8::try_from(x * 50).unwrap(),

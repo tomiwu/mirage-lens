@@ -27,10 +27,8 @@ pub fn telemetry_guard(
     enabled: bool,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<(), ViewerError> {
-    match engine::telemetry_error(enabled, lookup) {
-        Some(text) => Err(ViewerError::Telemetry(text)),
-        None => Ok(()),
-    }
+    engine::telemetry_error(enabled, lookup)
+        .map_or(Ok(()), |text| Err(ViewerError::Telemetry(text)))
 }
 
 /// Load the model with `load` and run the bench on it, on the calling thread.

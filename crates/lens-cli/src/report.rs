@@ -69,24 +69,24 @@ pub fn render_json(report: &BenchReport, host: &HostInfo) -> String {
     serde_json::to_string_pretty(&Document { host, report }).unwrap_or_default()
 }
 
-/// One table row: a label and the six numbers of a `Stats`.
+/// One table line: a label and the six numbers of a `Stats`.
 fn row(label: &str, stats: &Stats) -> String {
     format!(
-        "{label:<10} {:>6} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1}",
+        "{label:<10} {:>6} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1}\n",
         stats.count, stats.min_ms, stats.median_ms, stats.p95_ms, stats.mean_ms, stats.max_ms
     )
 }
 
 /// The lines of the timeline, or no line when the list is empty.
 fn timeline_lines(points: &[BucketPoint]) -> String {
-    let mut text = String::new();
+    if points.is_empty() {
+        return String::new();
+    }
+    let mut text = "\ntimeline (second, median ms)\n".to_owned();
     for point in points {
         let _ = writeln!(text, "{:>10} {:>9.1}", point.second, point.median_ms);
     }
-    if text.is_empty() {
-        return text;
-    }
-    format!("\ntimeline (second, median ms)\n{text}")
+    text
 }
 
 /// Render the report as a plain text table. All times are in milliseconds.
@@ -106,13 +106,9 @@ pub fn render_table(report: &BenchReport, host: &HostInfo) -> String {
         "{:<10} {:>6} {:>9} {:>9} {:>9} {:>9} {:>9}",
         "scope", "count", "min", "median", "p95", "mean", "max"
     );
-    let _ = writeln!(text, "{}", row("overall", &report.overall));
+    text.push_str(&row("overall", &report.overall));
     for item in &report.per_image {
-        let _ = writeln!(
-            text,
-            "{}",
-            row(&format!("image {}", item.image), &item.stats)
-        );
+        text.push_str(&row(&format!("image {}", item.image), &item.stats));
     }
     text.push_str(&timeline_lines(&report.timeline));
     text
@@ -129,29 +125,15 @@ mod tests {
         }
     }
 
-    pub(crate) fn report(with_timeline: bool) -> BenchReport {
-        let stats = Stats::from_timings(&[10, 20, 30, 40]);
-        let timeline = if with_timeline {
-            vec![
-                BucketPoint {
-                    second: 0,
-                    median_ms: 25.0,
-                },
-                BucketPoint {
-                    second: 1,
-                    median_ms: 31.5,
-                },
-            ]
-        } else {
-            Vec::new()
-        };
+    /// A report without a timeline. The golden tests in `bench.rs` cover a full report.
+    fn report() -> BenchReport {
         BenchReport {
             preset: "fast".into(),
             image_count: 2,
             passes: 2,
             warmup: 1,
             errors: 0,
-            overall: stats,
+            overall: Stats::from_timings(&[10, 20, 30, 40]),
             per_image: vec![
                 ImageStats {
                     image: 1,
@@ -162,25 +144,13 @@ mod tests {
                     stats: Stats::from_timings(&[20, 40]),
                 },
             ],
-            timeline,
+            timeline: Vec::new(),
         }
     }
 
     #[test]
-    fn json_matches_the_golden_string() {
-        let golden = include_str!("../tests/golden/report.json");
-        assert_eq!(render_json(&report(true), &host()), golden.trim_end());
-    }
-
-    #[test]
-    fn table_matches_the_golden_string() {
-        let golden = include_str!("../tests/golden/report.txt");
-        assert_eq!(render_table(&report(true), &host()), golden);
-    }
-
-    #[test]
     fn table_without_a_timeline_has_no_timeline_block() {
-        let text = render_table(&report(false), &host());
+        let text = render_table(&report(), &host());
         assert!(!text.contains("timeline"), "{text}");
         assert_eq!(
             text.lines()
@@ -193,7 +163,7 @@ mod tests {
 
     #[test]
     fn json_without_a_timeline_has_an_empty_list() {
-        let text = render_json(&report(false), &host());
+        let text = render_json(&report(), &host());
         assert!(text.contains("\"timeline\": []"), "{text}");
     }
 }

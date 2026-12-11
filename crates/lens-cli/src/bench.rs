@@ -23,8 +23,8 @@ pub struct BenchPlan {
 /// One timed model run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Sample {
-    /// Index of the image in the list of frames.
-    image: usize,
+    /// Frame id of the image.
+    image: u64,
     /// Start of the run in milliseconds from the start of the timed part.
     offset_ms: u64,
     /// Duration of the run in milliseconds.
@@ -54,12 +54,11 @@ fn pass(
 ) -> Vec<Sample> {
     frames
         .iter()
-        .enumerate()
-        .map(|(image, frame)| {
+        .map(|frame| {
             let started = clock.now_ms();
             let ok = inferer.infer(frame, request).is_ok();
             Sample {
-                image,
+                image: frame.id,
                 offset_ms: started.saturating_sub(origin_ms),
                 ms: clock.now_ms().saturating_sub(started),
                 ok,
@@ -89,16 +88,21 @@ fn make_report(
     samples: &[Sample],
 ) -> BenchReport {
     let good: Vec<u64> = samples.iter().filter(|s| s.ok).map(|s| s.ms).collect();
-    let per_image = grouped(samples, |s| s.image as u64 + 1)
+    let per_image = grouped(samples, |s| s.image)
         .into_iter()
-        .map(|(image, stats)| ImageStats { image, stats });
-    let timeline = grouped(samples, |s| s.offset_ms / 1000)
-        .into_iter()
-        .filter(|_| plan.duration_secs.is_some())
-        .map(|(second, stats)| BucketPoint {
-            second,
-            median_ms: stats.median_ms,
-        });
+        .map(|(image, stats)| ImageStats { image, stats })
+        .collect();
+    let timeline = if plan.duration_secs.is_some() {
+        grouped(samples, |s| s.offset_ms / 1000)
+            .into_iter()
+            .map(|(second, stats)| BucketPoint {
+                second,
+                median_ms: stats.median_ms,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     BenchReport {
         preset: preset.name().to_owned(),
         image_count,
@@ -106,8 +110,8 @@ fn make_report(
         warmup: plan.warmup,
         errors: samples.len() - good.len(),
         overall: Stats::from_timings(&good),
-        per_image: per_image.collect(),
-        timeline: timeline.collect(),
+        per_image,
+        timeline,
     }
 }
 
