@@ -5,7 +5,7 @@ use std::sync::Arc;
 use lens_pipeline::fakes::{FakeClock, FakeInferer};
 use lens_pipeline::{Clock, Inferer};
 
-use crate::args::{BenchArgs, Format};
+use crate::args::{BenchArgs, Cli, Command, Format};
 use crate::bench::{BenchPlan, run_bench};
 use crate::error::CliError;
 use crate::frames::load_frames;
@@ -62,16 +62,45 @@ pub fn fake_bench(args: &BenchArgs, host: &HostInfo) -> Result<String, CliError>
     bench_command(args, &mut model, &*clock, host)
 }
 
+/// Run the fake bench for `--fake`. Else call `real`, which loads the engine.
+pub fn bench_or_fake<E: From<CliError>>(
+    args: &BenchArgs,
+    host: &HostInfo,
+    real: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    if args.fake {
+        return fake_bench(args, host).map_err(E::from);
+    }
+    real()
+}
+
+/// Call the handler of the command: `view` without a subcommand, else `bench` or `probe`.
+pub fn route<T>(
+    cli: &Cli,
+    view: impl FnOnce(&Cli) -> T,
+    bench: impl FnOnce(&BenchArgs) -> T,
+    probe: impl FnOnce(&Cli) -> T,
+) -> T {
+    match &cli.command {
+        None => view(cli),
+        Some(Command::Bench(args)) => bench(args),
+        Some(Command::ProbeRtsp) => probe(cli),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::Command;
     use crate::args::parse_args;
     use crate::frames::tests::{temp_dir, write_png};
 
-    fn bench_args(line: &str) -> BenchArgs {
+    fn cli(line: &str) -> Cli {
         let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        match parse_args(&args).unwrap().command {
+        parse_args(&args).unwrap()
+    }
+
+    fn bench_args(line: &str) -> BenchArgs {
+        match cli(line).command {
             Some(Command::Bench(bench)) => bench,
             other => panic!("not a bench command: {other:?}"),
         }
@@ -142,6 +171,44 @@ mod tests {
         assert_eq!(json["report"]["passes"], 100);
         assert_eq!(json["report"]["timeline"][0]["median_ms"], 5.0);
         assert!(!text.contains("mirage-lens-cli"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn route_calls_the_handler_of_the_command() {
+        let cases = [
+            ("", "view"),
+            ("--demo", "view"),
+            ("bench --images d --preset fast --runs 1", "bench d"),
+            ("probe-rtsp --config c.toml", r#"probe Some("c.toml")"#),
+        ];
+        for (line, expected) in cases {
+            let called = route(
+                &cli(line),
+                |_| "view".to_owned(),
+                |args| format!("bench {}", args.images.display()),
+                |cli| format!("probe {:?}", cli.config),
+            );
+            assert_eq!(called, expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn bench_or_fake_calls_the_real_model_only_without_fake() {
+        let dir = image_dir("route");
+        let line = format!("bench --images {} --preset fast --runs 1", dir.display());
+        let real = || Ok::<_, CliError>("real".to_owned());
+        assert_eq!(
+            bench_or_fake(&bench_args(&line), &host(), real).unwrap(),
+            "real"
+        );
+        let fake = bench_or_fake(&bench_args(&format!("{line} --fake")), &host(), real).unwrap();
+        assert!(fake.starts_with("mirage-lens bench on macos"), "{fake}");
+        let missing = bench_args("bench --images /nonexistent/x --preset fast --runs 1 --fake");
+        assert!(matches!(
+            bench_or_fake(&missing, &host(), real),
+            Err(CliError::Folder(_))
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

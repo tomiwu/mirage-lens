@@ -2,7 +2,7 @@
 
 use lens_cli::{ArgsError, CliError};
 use lens_core::config::ConfigError;
-use lens_pipeline::{InferError, WorkerError};
+use lens_pipeline::{InferError, SourceError, WorkerError};
 
 /// Error of the viewer program.
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +19,9 @@ pub enum ViewerError {
     /// The telemetry check failed.
     #[error("{0}")]
     Telemetry(String),
+    /// The camera probe failed. The text holds no credential.
+    #[error("camera: {0}")]
+    Source(#[from] SourceError),
     /// The config file is wrong or missing.
     #[error("config: {0}")]
     Config(#[from] ConfigError),
@@ -72,6 +75,10 @@ mod tests {
             (
                 ViewerError::Engine(InferError::NotReady),
                 "engine not ready",
+            ),
+            (
+                ViewerError::Source(SourceError::AuthRejected),
+                "camera: source rejected the login",
             ),
             (
                 ViewerError::Cli(CliError::NoImages),

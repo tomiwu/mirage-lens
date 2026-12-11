@@ -1,10 +1,9 @@
 //! The subcommands: `bench` and `probe-rtsp`. The decisions are in `lens-cli`.
 
-use lens_cli::render_probe;
-use lens_cli::{BenchArgs, Cli, Command, HostInfo, bench_command, cpu_brand_text, fake_bench};
-use lens_core::config::Config;
+use lens_cli::{
+    BenchArgs, Cli, HostInfo, bench_command, bench_or_fake, cpu_brand_text, render_probe, route,
+};
 use lens_pipeline::{InferError, Inferer, SystemClock};
-use lens_rtsp::StreamInfo;
 
 use crate::error::ViewerError;
 use crate::{engine, load_config, view};
@@ -44,38 +43,34 @@ pub fn bench_with<I: Inferer>(
 
 /// Run the bench and return its text. `--fake` needs no engine.
 pub fn bench_text(args: &BenchArgs, host: &HostInfo) -> Result<String, ViewerError> {
-    if args.fake {
-        return fake_bench(args, host).map_err(ViewerError::from);
-    }
-    telemetry_guard(cfg!(feature = "engine"), |name| std::env::var(name).ok())?;
-    engine::factory().and_then(|load| bench_with(load, args, host))
+    bench_or_fake(args, host, || {
+        telemetry_guard(cfg!(feature = "engine"), |name| std::env::var(name).ok())
+            .and_then(|()| engine::factory())
+            .and_then(|load| bench_with(load, args, host))
+    })
 }
 
-/// Ask the camera for its stream info. The RTSP source (issue #12) is not part of this build yet.
-fn probe_stream(_config: &Config) -> Result<StreamInfo, ViewerError> {
-    Err(ViewerError::LiveSourceMissing)
-}
-
-/// Read the config and print the stream info of the camera.
+/// Read the config and print the stream info of the camera. The probe makes one login try.
 pub fn probe_text(cli: &Cli) -> Result<String, ViewerError> {
     load_config(cli)
-        .and_then(|config| probe_stream(&config))
+        .and_then(|config| lens_rtsp::probe(&config.camera).map_err(ViewerError::from))
         .map(|info| render_probe(&info))
 }
 
 /// Run the command of the command line. `out` prints the text of a command.
 pub fn dispatch(cli: &Cli, out: &impl Fn(&str)) -> Result<(), ViewerError> {
-    match &cli.command {
-        None => view(cli),
-        Some(Command::Bench(args)) => bench_text(args, &host_info()).map(|text| out(&text)),
-        Some(Command::ProbeRtsp) => probe_text(cli).map(|text| out(&text)),
-    }
+    route(
+        cli,
+        view,
+        |args| bench_text(args, &host_info()).map(|text| out(&text)),
+        |cli| probe_text(cli).map(|text| out(&text)),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lens_cli::parse_args;
+    use lens_cli::{Command, parse_args};
     use lens_pipeline::fakes::{FakeClock, FakeInferer};
     use std::cell::RefCell;
     use std::sync::Arc;
@@ -171,14 +166,9 @@ mod tests {
     }
 
     #[test]
-    fn probe_needs_a_config_and_a_source() {
+    fn probe_needs_a_config() {
         let error = probe_text(&cli("probe-rtsp --config /nonexistent/lens.toml")).unwrap_err();
         assert!(matches!(error, ViewerError::Config(_)), "{error}");
-        let config = Config::from_toml("[camera]\nurl = \"rtsp://192.0.2.10:554/cam\"\n").unwrap();
-        assert!(matches!(
-            probe_stream(&config),
-            Err(ViewerError::LiveSourceMissing)
-        ));
     }
 
     #[test]

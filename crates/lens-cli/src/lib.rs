@@ -14,7 +14,9 @@ pub mod stats;
 
 pub use args::{ArgsError, BenchArgs, Cli, Command, Format, PresetArg, config_path, parse_args};
 pub use bench::{BenchPlan, run_bench};
-pub use command::{bench_command, cpu_brand_text, fake_bench, plan_of, render};
+pub use command::{
+    bench_command, bench_or_fake, cpu_brand_text, fake_bench, plan_of, render, route,
+};
 pub use error::CliError;
 pub use frames::load_frames;
 pub use probe::render_probe;
