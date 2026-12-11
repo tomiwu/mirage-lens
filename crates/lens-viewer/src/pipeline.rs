@@ -133,7 +133,6 @@ impl FrameSource for NoSource {
 
 /// An inferer that does not exist. It has no value, so nobody can call it.
 #[derive(Debug)]
-#[cfg_attr(feature = "engine", allow(dead_code))]
 pub enum NoInferer {}
 
 impl Inferer for NoInferer {
@@ -173,7 +172,7 @@ pub fn start_pipeline(config: &Config, mode: Mode) -> Result<Pipeline, ViewerErr
 mod tests {
     use super::*;
     use lens_core::task::{Preset, TaskOptions, TaskRequest};
-    use lens_pipeline::fakes::{FakeClock, FakeInferer, FakeSource, generated_frame};
+    use lens_pipeline::fakes::{CallLog, FakeClock, FakeInferer, FakeSource, generated_frame};
     use lens_pipeline::{SourceError, Take};
     use std::time::Duration;
 
@@ -194,21 +193,22 @@ mod tests {
         Arc::new(FakeClock::new(0))
     }
 
-    fn inferer(clock: &Arc<FakeClock>) -> FakeInferer {
-        FakeInferer::repeating(RAW, Arc::clone(clock), 5)
+    /// A pipeline on `source` with a fake engine, and the call log of that engine.
+    fn pipeline_on(source: impl FrameSource + Send + 'static) -> (Pipeline, CallLog) {
+        let clock = clock();
+        let engine = FakeInferer::repeating(RAW, Arc::clone(&clock), 5);
+        let log = engine.log();
+        let pipeline = spawn_pipeline(source, move || Ok(engine), RequestCell::default(), clock);
+        (pipeline, log)
+    }
+
+    fn config() -> Config {
+        Config::from_toml("[camera]\nurl = \"rtsp://192.0.2.10:554/cam\"\n").unwrap()
     }
 
     #[test]
     fn frames_flow_to_results_and_the_threads_stop_cleanly() {
-        let clock = clock();
-        let engine = inferer(&clock);
-        let log = engine.log();
-        let mut pipeline = spawn_pipeline(
-            Endless(0),
-            move || Ok(engine),
-            RequestCell::default(),
-            clock,
-        );
+        let (mut pipeline, log) = pipeline_on(Endless(0));
         let Take::Value(detection) = pipeline.results().take_timeout(LIMIT) else {
             panic!("no result in time");
         };
@@ -222,11 +222,8 @@ mod tests {
 
     #[test]
     fn a_source_that_ends_does_not_stop_the_worker_early() {
-        let clock = clock();
-        let engine = inferer(&clock);
         let source = FakeSource::new(vec![Ok(Some(generated_frame(1, 4, 4)))]);
-        let mut pipeline =
-            spawn_pipeline(source, move || Ok(engine), RequestCell::default(), clock);
+        let (mut pipeline, _log) = pipeline_on(source);
         assert!(matches!(
             pipeline.results().take_timeout(LIMIT),
             Take::Value(_)
@@ -236,9 +233,8 @@ mod tests {
 
     #[test]
     fn a_failed_engine_start_shows_in_shutdown() {
-        let source = FakeSource::new(vec![]);
         let mut pipeline = spawn_pipeline::<_, FakeInferer, _>(
-            source,
+            FakeSource::new(vec![]),
             || Err(InferError::NotReady),
             RequestCell::default(),
             clock(),
@@ -252,14 +248,7 @@ mod tests {
 
     #[test]
     fn dropping_the_pipeline_joins_the_threads() {
-        let clock = clock();
-        let engine = inferer(&clock);
-        let pipeline = spawn_pipeline(
-            Endless(0),
-            move || Ok(engine),
-            RequestCell::default(),
-            clock,
-        );
+        let (pipeline, _log) = pipeline_on(Endless(0));
         let results = Arc::clone(&pipeline.results);
         assert!(matches!(results.take_timeout(LIMIT), Take::Value(_)));
         drop(pipeline);
@@ -269,39 +258,30 @@ mod tests {
     }
 
     #[test]
-    fn the_request_cell_is_the_one_that_the_worker_reads() {
-        let clock = clock();
-        let engine = inferer(&clock);
-        let pipeline = spawn_pipeline(
-            Endless(0),
-            move || Ok(engine),
-            RequestCell::default(),
-            clock,
-        );
+    fn the_worker_runs_with_the_request_from_the_cell() {
+        let (pipeline, _log) = pipeline_on(Endless(0));
         let request = TaskRequest {
             options: TaskOptions::preset(Preset::Full),
             form: None,
         };
         pipeline.request().set(request.clone());
-        assert_eq!(pipeline.request.get(), request);
+        let mut used = std::iter::from_fn(|| match pipeline.results().take_timeout(LIMIT) {
+            Take::Value(detection) => Some(detection.request),
+            _ => None,
+        });
+        assert!(used.any(|used| used == request));
     }
 
     #[cfg(not(feature = "engine"))]
     #[test]
     fn start_pipeline_says_when_the_engine_is_missing() {
-        let config = Config::from_toml("[camera]\nurl = \"rtsp://192.0.2.10:554/cam\"\n").unwrap();
-        let error = start_pipeline(&config, Mode::Live).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .starts_with("built without the engine feature")
-        );
+        let error = start_pipeline(&config(), Mode::Live).unwrap_err();
+        assert!(matches!(error, ViewerError::NoEngine), "{error}");
     }
 
     #[test]
     fn the_live_source_is_missing_for_now() {
-        let config = Config::from_toml("[camera]\nurl = \"rtsp://192.0.2.10:554/cam\"\n").unwrap();
-        let error = live_source(&config).unwrap_err();
+        let error = live_source(&config()).unwrap_err();
         assert!(matches!(error, ViewerError::LiveSourceMissing));
     }
 }

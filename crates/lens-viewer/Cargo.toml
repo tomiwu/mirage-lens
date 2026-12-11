@@ -25,9 +25,9 @@ h264 = []
 
 [dependencies]
 eframe.workspace = true
+egui.workspace = true
 lens-app.workspace = true
 lens-cactus.workspace = true
 lens-core.workspace = true
 lens-pipeline.workspace = true
 thiserror.workspace = true
-egui.workspace = true

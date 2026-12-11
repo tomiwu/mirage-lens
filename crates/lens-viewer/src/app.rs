@@ -117,6 +117,7 @@ mod tests {
         );
         app.close();
     }
+
     #[test]
     fn close_joins_the_threads_and_can_run_twice() {
         let mut app = app(0);
@@ -126,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn close_reports_a_worker_error() {
+    fn a_worker_error_at_close_keeps_the_startup_error_in_the_window() {
         let pipeline = spawn_pipeline::<_, FakeInferer, _>(
             FakeSource::new(vec![]),
             || Err(InferError::NotReady),
@@ -135,7 +136,11 @@ mod tests {
         );
         let mut app = LensApp::new(pipeline, Some("telemetry is on".to_owned()));
         app.close();
-        run_tick(&mut app);
+        let texts = run_tick(&mut app);
+        assert!(
+            texts.contains(&"error: telemetry is on".to_owned()),
+            "{texts:?}"
+        );
     }
 
     #[test]

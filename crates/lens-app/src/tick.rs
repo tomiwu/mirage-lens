@@ -275,6 +275,8 @@ mod tests {
         let found = texts(&tick(&rig, &mut state));
         assert!(found.contains(&WAITING_FOR_VIDEO.to_owned()));
         assert!(found.contains(&crate::status::WAITING.to_owned()));
+        assert!(state.texture.is_none());
+        assert!(state.detection.is_none());
     }
 
     #[test]
@@ -289,15 +291,6 @@ mod tests {
         assert_eq!(rig.frames.dropped(), 1);
         assert_eq!(count(&found, is_image), 1);
         assert!(!texts(&found).contains(&WAITING_FOR_VIDEO.to_owned()));
-    }
-
-    #[test]
-    fn does_not_block_on_empty_slots() {
-        let rig = Rig::new();
-        let mut state = rig.state();
-        tick(&rig, &mut state);
-        assert!(state.texture.is_none());
-        assert!(state.detection.is_none());
     }
 
     #[test]
@@ -391,8 +384,11 @@ mod tests {
         assert_ne!(rig.cell.get().options.to_json(), "{}");
     }
 
-    #[test]
-    fn a_panel_click_sends_the_new_request_to_the_worker() {
+    /// A window that runs `frame_tick` after one pass, and the request before that pass.
+    fn harness() -> (
+        Harness<'static, (ViewState, Rig)>,
+        lens_core::task::TaskRequest,
+    ) {
         let rig = Rig::new();
         let state = rig.state();
         let before = rig.cell.get();
@@ -403,6 +399,12 @@ mod tests {
                 (state, rig),
             );
         harness.run();
+        (harness, before)
+    }
+
+    #[test]
+    fn a_panel_click_sends_the_new_request_to_the_worker() {
+        let (mut harness, before) = harness();
         harness.get_by_label("Full").click();
         harness.run();
         let (state, rig) = harness.state();
@@ -412,16 +414,7 @@ mod tests {
 
     #[test]
     fn untouched_panel_keeps_the_request() {
-        let rig = Rig::new();
-        let state = rig.state();
-        let before = rig.cell.get();
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(
-                |ui, (state, rig): &mut (ViewState, Rig)| frame_tick(ui, state, &rig.input()),
-                (state, rig),
-            );
-        harness.run();
+        let (harness, before) = harness();
         assert_eq!(harness.state().1.cell.get(), before);
     }
 

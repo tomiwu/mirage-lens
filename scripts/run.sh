@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run mirage-lens with the real engine.
 # Usage: scripts/run.sh [--config FILE]
+# The script runs from the repository root. A relative FILE starts from there, and so does the
+# default ./lens.local.toml.
 # The engine files come from CACTUS_LIB_DIR (default: ~/.cache/mirage-lens/engine).
 # The weights come from LENS_WEIGHTS (default: mirage.cact in that directory).
 # Get the files with: scripts/fetch-engine.sh --dest ~/.cache/mirage-lens/engine
