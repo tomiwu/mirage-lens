@@ -1,6 +1,6 @@
 //! Injectable clock.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A source of monotonic time in milliseconds.
 pub trait Clock: Send + Sync {
@@ -32,6 +32,22 @@ impl Default for SystemClock {
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// A way to wait for a number of milliseconds. A fake model uses it to take time.
+pub trait Pause: Send + Sync + std::fmt::Debug {
+    /// Wait for `ms` milliseconds.
+    fn pause_ms(&self, ms: u64);
+}
+
+/// Real pause. It sleeps the calling thread. Tests use `FakeClock` instead.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SleepPause;
+
+impl Pause for SleepPause {
+    fn pause_ms(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
 

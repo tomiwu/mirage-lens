@@ -5,19 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use lens_core::config::Config;
+use lens_pipeline::demo::demo_parts;
 use lens_pipeline::{
-    Clock, Detection, Frame, FrameSource, InferError, Inferer, Latest, RequestCell, SourceExit,
-    Stats, SystemClock, WorkerHandle, run_source, spawn_worker,
+    Clock, Detection, Frame, FrameSource, InferError, Inferer, Latest, Pause, RequestCell,
+    SourceExit, Stats, SystemClock, WorkerHandle, run_source, spawn_worker,
 };
 
 use crate::error::ViewerError;
-
-/// Where the frames come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// The RTSP camera of the config.
-    Live,
-}
 
 /// The slots, the request cell and the two threads. Dropping it stops and joins both threads.
 #[derive(Debug)]
@@ -150,12 +144,11 @@ fn live_source(_config: &Config) -> Result<NoSource, ViewerError> {
     Err(ViewerError::LiveSourceMissing)
 }
 
-/// Start the pipeline for `mode`.
+/// Start the live pipeline: the camera of the config and the real model.
 ///
 /// The build needs the `engine` feature for the real model. Without it, this returns
 /// `ViewerError::NoEngine`.
-pub fn start_pipeline(config: &Config, mode: Mode) -> Result<Pipeline, ViewerError> {
-    let Mode::Live = mode;
+pub fn start_pipeline(config: &Config) -> Result<Pipeline, ViewerError> {
     crate::engine::factory().and_then(|factory| {
         live_source(config).map(|source| {
             spawn_pipeline(
@@ -166,6 +159,17 @@ pub fn start_pipeline(config: &Config, mode: Mode) -> Result<Pipeline, ViewerErr
             )
         })
     })
+}
+
+/// Start the demo pipeline: generated video and a fake model that replays recorded outputs.
+///
+/// `clock` and `pause` set the time. The app gives the real ones. Tests give a fake clock.
+pub fn start_demo<C: Clock + 'static, P: Pause + 'static>(
+    clock: Arc<C>,
+    pause: Arc<P>,
+) -> Pipeline {
+    let (source, factory) = demo_parts(Arc::clone(&clock), pause);
+    spawn_pipeline(source, factory, RequestCell::default(), clock)
 }
 
 #[cfg(test)]
@@ -275,8 +279,20 @@ mod tests {
     #[cfg(not(feature = "engine"))]
     #[test]
     fn start_pipeline_says_when_the_engine_is_missing() {
-        let error = start_pipeline(&config(), Mode::Live).unwrap_err();
+        let error = start_pipeline(&config()).unwrap_err();
         assert!(matches!(error, ViewerError::NoEngine), "{error}");
+    }
+
+    #[test]
+    fn the_demo_pipeline_runs_with_fakes_and_stops_cleanly() {
+        let clock = clock();
+        let mut pipeline = start_demo(Arc::clone(&clock), Arc::clone(&clock));
+        let Take::Value(detection) = pipeline.results().take_timeout(LIMIT) else {
+            panic!("no result in time");
+        };
+        assert!(detection.output.is_ok());
+        assert!(detection.inference_ms() >= lens_pipeline::demo::INFERENCE_MS);
+        assert!(pipeline.shutdown().is_ok());
     }
 
     #[test]
