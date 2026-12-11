@@ -12,13 +12,15 @@ pub mod pipeline;
 pub mod window;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use lens_cli::{Cli, config_path, parse_args};
 use lens_core::config::{Config, file_mode_warning};
+use lens_pipeline::{SleepPause, SystemClock};
 
 pub use error::ViewerError;
 use output::{error_line, text_out};
-use pipeline::{Mode, start_pipeline};
+use pipeline::{Pipeline, start_demo, start_pipeline};
 
 /// The warning about the mode of the config file, if the file is open to others.
 fn config_warning(path: &Path) -> Option<String> {
@@ -37,9 +39,23 @@ pub(crate) fn load_config(cli: &Cli) -> Result<Config, ViewerError> {
     Ok(Config::load(&path)?)
 }
 
-/// Run the viewer: read the config, start the threads, open the window.
+/// Run the viewer: start the threads, open the window.
 pub(crate) fn view(cli: &Cli) -> Result<(), ViewerError> {
-    load_config(cli).and_then(|config| launch(&config))
+    let demo = || start_demo(Arc::new(SystemClock::new()), Arc::new(SleepPause));
+    view_with(cli, demo, window::open_window)
+}
+
+/// For `--demo`, open the window on the pipeline that `demo` starts. Else read the config and
+/// start the live pipeline. `open` shows the window.
+fn view_with(
+    cli: &Cli,
+    demo: impl FnOnce() -> Pipeline,
+    open: impl FnOnce(Pipeline, Option<String>) -> Result<(), ViewerError>,
+) -> Result<(), ViewerError> {
+    if cli.demo {
+        return open(demo(), None);
+    }
+    load_config(cli).and_then(|config| launch(&config, open))
 }
 
 /// Run the command line: the viewer, or a subcommand.
@@ -48,11 +64,13 @@ pub fn run(args: &[String]) -> Result<(), ViewerError> {
 }
 
 /// Start the pipeline and open the window. The check of telemetry runs only with the engine.
-fn launch(config: &Config) -> Result<(), ViewerError> {
+fn launch(
+    config: &Config,
+    open: impl FnOnce(Pipeline, Option<String>) -> Result<(), ViewerError>,
+) -> Result<(), ViewerError> {
     let startup_error =
         engine::telemetry_error(cfg!(feature = "engine"), |name| std::env::var(name).ok());
-    start_pipeline(config, Mode::Live)
-        .and_then(|pipeline| window::open_window(pipeline, startup_error))
+    start_pipeline(config).and_then(|pipeline| open(pipeline, startup_error))
 }
 
 /// Run the command line and turn the result into an exit status. Print the error, if any.
@@ -109,6 +127,47 @@ mod tests {
     fn load_config_reports_a_missing_config_file() {
         let error = load_config(&cli("--config /nonexistent/lens.toml")).unwrap_err();
         assert!(matches!(error, ViewerError::Config(_)), "{error}");
+    }
+
+    #[test]
+    fn demo_mode_starts_the_fake_pipeline_without_a_config() {
+        use lens_pipeline::Take;
+        use lens_pipeline::fakes::FakeClock;
+        use std::time::Duration;
+        let demo = || {
+            let clock = Arc::new(FakeClock::new(0));
+            start_demo(Arc::clone(&clock), clock)
+        };
+        let open = |mut pipeline: Pipeline, startup_error: Option<String>| {
+            assert_eq!(startup_error, None);
+            let result = pipeline.results().take_timeout(Duration::from_secs(5));
+            assert!(matches!(result, Take::Value(_)));
+            pipeline.shutdown()
+        };
+        // The config path does not exist. The demo must not read it.
+        let cli = cli("--demo --config /nonexistent/lens.toml");
+        assert!(view_with(&cli, demo, open).is_ok());
+    }
+
+    #[test]
+    fn live_mode_reads_the_config() {
+        let demo = || -> Pipeline { unreachable!("not the demo") };
+        let open = |_: Pipeline, _: Option<String>| Ok(());
+        let missing = cli("--config /nonexistent/lens.toml");
+        let error = view_with(&missing, demo, open).unwrap_err();
+        assert!(matches!(error, ViewerError::Config(_)), "{error}");
+    }
+
+    #[test]
+    fn launch_opens_nothing_when_the_pipeline_cannot_start() {
+        let config = Config::from_toml("[camera]\nurl = \"rtsp://192.0.2.10:554/cam\"\n").unwrap();
+        let opened = std::cell::Cell::new(false);
+        let open = |_: Pipeline, _: Option<String>| {
+            opened.set(true);
+            Ok(())
+        };
+        assert!(launch(&config, open).is_err());
+        assert!(!opened.get());
     }
 
     #[test]

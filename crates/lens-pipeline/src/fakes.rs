@@ -11,7 +11,7 @@ use std::vec::IntoIter;
 
 use lens_core::task::TaskRequest;
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Pause};
 use crate::frame::Frame;
 use crate::infer::{InferError, Inferer};
 use crate::source::{FrameSource, SourceError};
@@ -44,6 +44,12 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
+    }
+}
+
+impl Pause for FakeClock {
+    fn pause_ms(&self, ms: u64) {
+        self.advance(ms);
     }
 }
 
@@ -106,26 +112,26 @@ const GATE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Model that returns scripted raw outputs in order and cycles at the end.
 ///
-/// Each call records the thread id, moves a `FakeClock` forward, and may wait at a gate.
+/// Each call records the thread id, takes its time through a `Pause`, and may wait at a gate.
 #[derive(Debug)]
 pub struct FakeInferer {
     script: Cycle<IntoIter<Result<String, InferError>>>,
-    clock: Arc<FakeClock>,
+    pause: Arc<dyn Pause>,
     ms_per_call: u64,
     log: CallLog,
     gate: Option<Gate>,
 }
 
 impl FakeInferer {
-    /// Make a fake. Each call advances `clock` by `ms_per_call`.
-    pub fn new(
+    /// Make a fake. Each call pauses for `ms_per_call` on `pause`.
+    pub fn new<P: Pause + 'static>(
         script: Vec<Result<String, InferError>>,
-        clock: Arc<FakeClock>,
+        pause: Arc<P>,
         ms_per_call: u64,
     ) -> Self {
         Self {
             script: script.into_iter().cycle(),
-            clock,
+            pause,
             ms_per_call,
             log: CallLog::default(),
             gate: None,
@@ -133,8 +139,8 @@ impl FakeInferer {
     }
 
     /// Make a fake whose every call returns the same raw output.
-    pub fn repeating(raw: &str, clock: Arc<FakeClock>, ms_per_call: u64) -> Self {
-        Self::new(vec![Ok(raw.to_string())], clock, ms_per_call)
+    pub fn repeating<P: Pause + 'static>(raw: &str, pause: Arc<P>, ms_per_call: u64) -> Self {
+        Self::new(vec![Ok(raw.to_string())], pause, ms_per_call)
     }
 
     /// Hold each call at a gate. A call sends its frame id on `entered`. Then it waits for a
@@ -169,7 +175,7 @@ impl Inferer for FakeInferer {
     fn infer(&mut self, frame: &Frame, _request: &TaskRequest) -> Result<String, InferError> {
         self.log.record(frame.id);
         self.wait_at_gate(frame.id);
-        self.clock.advance(self.ms_per_call);
+        self.pause.pause_ms(self.ms_per_call);
         self.next_scripted()
     }
 }

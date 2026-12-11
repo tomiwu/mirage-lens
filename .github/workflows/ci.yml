@@ -1,4 +1,5 @@
-# Five gates. The job names are the required checks of branch protection. Do not rename them.
+# Five gates and one extra job (build). The names of the five gates are the required checks of
+# branch protection. Do not rename them. The job build is not required.
 name: ci
 
 on:
@@ -98,3 +99,19 @@ jobs:
         run: LENS_SCOPE=core scripts/precommit.sh
       - name: CRAP gate self-test
         run: scripts/crap-selftest.sh
+
+  # Not a required check. It builds the app for the Mac and keeps the binary for 90 days.
+  build:
+    name: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --release -p lens-viewer --locked
+      - name: Upload the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirage-lens-macos-arm64
+          path: target/release/mirage-lens
+          if-no-files-found: error
+          retention-days: 90
