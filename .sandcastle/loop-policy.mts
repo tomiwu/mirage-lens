@@ -342,3 +342,23 @@ export function conflictAction(conflicting: boolean, attemptsSoFar: number): Con
   if (!conflicting) return "none";
   return attemptsSoFar < MAX_CONFLICT_FIXES ? "fix" : "blocker";
 }
+
+/** At most this many address-review rounds for one issue. */
+export const MAX_REVIEW_ROUNDS = 2;
+
+export type ChangesAction = "address" | "exhausted" | "none";
+
+/**
+ * What to do when a PR has no ready-for-merge label:
+ * a stored "changes" verdict for the current head starts an address-review round while rounds remain.
+ */
+export function changesAction(stored: { verdict: string; sha: string } | undefined, headSha: string, roundsSoFar: number): ChangesAction {
+  if (!stored || stored.verdict !== "changes" || stored.sha !== headSha) return "none";
+  return roundsSoFar < MAX_REVIEW_ROUNDS ? "address" : "exhausted";
+}
+
+/** The reviewer findings: the reviewer log without the tool noise, cut to the last `max` characters. */
+export function reviewFindings(log: string, max = 12000): string {
+  const clean = log.replace(/\x1b\[[0-9;]*m/g, "").trim();
+  return clean.length > max ? clean.slice(-max) : clean;
+}
