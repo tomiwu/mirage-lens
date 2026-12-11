@@ -1,12 +1,13 @@
 //! RTSP source of mirage-lens.
 //!
-//! The pure logic sits in `retry`, `classify`, `describe`, `annexb`, `yuv` and `stream`. The
-//! network edge (`net`, `probe`, `source`, `h264`) is thin and calls only DESCRIBE, SETUP, PLAY
-//! and TEARDOWN. The camera is read-only.
+//! The pure logic sits in `retry`, `classify`, `describe`, `driver`, `annexb`, `yuv` and `stream`.
+//! The network edge (`net`, `probe`, `source`, `h264`) is thin. The camera is read-only: see `net`
+//! for the RTSP methods that it sends.
 
 pub mod annexb;
 pub mod classify;
 pub mod describe;
+pub mod driver;
 pub mod error;
 pub mod fakes;
 #[cfg(feature = "h264")]

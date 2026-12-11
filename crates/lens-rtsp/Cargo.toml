@@ -22,5 +22,5 @@ thiserror.workspace = true
 url.workspace = true
 retina.workspace = true
 tokio.workspace = true
-futures-util = "0.3"
+futures-util.workspace = true
 openh264 = { workspace = true, optional = true }
