@@ -1,10 +1,13 @@
 //! The network edge: `retina` calls. Each function here is thin. Decisions live in
 //! `classify`, `describe` and `driver`.
 //!
-//! The client sends `OPTIONS`, `DESCRIBE`, `SETUP`, `PLAY` and `TEARDOWN`. During PLAY,
-//! `retina` also sends a keepalive with no body: `OPTIONS` first, then `GET_PARAMETER`, or
-//! `SET_PARAMETER` when the camera lists only `SET_PARAMETER`. `retina` 0.4.22 has no option to
-//! select the method.
+//! The camera is read-only. The client sends `OPTIONS`, `DESCRIBE`, `SETUP`, `PLAY` and
+//! `TEARDOWN`. During PLAY, `retina` also sends a keepalive with no body: `OPTIONS` first, then
+//! `GET_PARAMETER`, or `SET_PARAMETER` when the camera lists only `SET_PARAMETER`. `retina` 0.4.22
+//! has no option to select the method.
+//!
+//! The rule: the client never sends `SET_PARAMETER` with a body, or any other write method. A
+//! keepalive with no body (`OPTIONS`, `GET_PARAMETER` or `SET_PARAMETER`) is allowed.
 
 use std::future::poll_fn;
 use std::pin::Pin;
