@@ -2,7 +2,7 @@
 //!
 //! The pure logic sits in `retry`, `classify`, `describe`, `driver`, `annexb`, `yuv` and `stream`.
 //! The network edge (`net`, `probe`, `source`, `h264`) is thin. The camera is read-only: see `net`
-//! for the RTSP methods that it sends.
+//! for the RTSP methods that the client sends and for the rule.
 
 pub mod annexb;
 pub mod classify;

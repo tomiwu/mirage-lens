@@ -90,7 +90,7 @@ See `docs/overview.md` and `docs/adr/0001-architecture.md`.
 - The RTSP URL and the credentials stay in a local file (`lens.local.toml`). Git ignores it.
 - The repository has no real IP address, no credential and no camera image.
 - Telemetry is off (`CACTUS_TELEMETRY=0`, `DO_NOT_TRACK=1`).
-- The camera is read-only. The app stops after 2 failed logins.
+- The camera is read-only. The app sends no write method and no request body. A keepalive with no body is allowed. The app stops after 2 failed logins.
 
 ## Develop
 

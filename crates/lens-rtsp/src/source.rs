@@ -18,7 +18,8 @@ use crate::wait::{ThreadWaiter, Waiter};
 /// The size of the length field of each NAL unit that `retina` gives.
 const LENGTH_SIZE: u8 = 4;
 
-/// A camera that gives decoded frames. The camera is read-only.
+/// A camera that gives decoded frames. The camera is read-only. The `net` module lists the RTSP
+/// methods that the client sends.
 #[derive(Debug)]
 pub struct RtspSource(Driver<RtspLink>);
 
