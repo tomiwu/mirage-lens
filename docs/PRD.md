@@ -34,6 +34,7 @@ The owner can veto each decision. A veto changes this file and the affected issu
 | D9 | The loop runs on Linux. The core crates build and test on Linux. Code that needs macOS or the GUI stack sits in the crate `lens-viewer`, which the Linux scope skips. | The Sandcastle container is Linux. |
 | D10 | `cactus-rs` licence: MIT OR Apache-2.0 (checked on crates.io, 2026-12-10). `cactus-sys` is the same. Mirage and the Cactus engine are Apache-2.0. | Legal check (A0.5). |
 | D11 | The viewer is only for watching the model. It makes no alerts and sends nothing out. | Owner instruction. |
+| D12 | Loop model fallback (blueprint v0.4). Claude Code stays the primary agent (`AGENT_PRIMARY=claude`, `CURSOR_FALLBACK=1`). On a Claude limit the loop uses the local Cursor CLI (`agent`, never cloud agents) in this order: `gemini-4-hydrogen-<effort>`, `gpt-6-luna-<effort>`, `claude-haiku-5-5-<effort>`, then the stronger set `gemini-4-neon-<effort>`, `gpt-6.1-sol-<effort>`, `claude-sonnet-5-5-<effort>`, `claude-opus-5-5-<effort>`. No `-fast` id. Never Composer 2.5 or Grok 4.7. During the fallback the reviewer is a different model than the author. The loop goes back to Claude Code when the reset time passes. If no fallback model can run, the loop pauses until the Claude reset. | Blueprint v0.4, Tomasz 2026-12-11. |
 
 ## 3. Scope
 

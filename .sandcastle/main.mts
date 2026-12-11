@@ -15,7 +15,7 @@ import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, needsReReview, conflictAction, isConflicting, MAX_CONFLICT_FIXES, changesAction, reviewFindings, MAX_REVIEW_ROUNDS, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { CLAUDE_LIMIT, READY_LABEL, fallbackChain, modelFamily, parseModelList, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, needsReReview, conflictAction, isConflicting, MAX_CONFLICT_FIXES, changesAction, reviewFindings, MAX_REVIEW_ROUNDS, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -32,6 +32,32 @@ const CI_WAIT_MINUTES = Number(process.env.CI_WAIT_MINUTES ?? "30");
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL ?? "claude-sonnet-5-5";
 const REVIEW_MODEL = process.env.REVIEW_MODEL ?? "opus";
 const LIMIT_PAUSE_MINUTES = Number(process.env.LIMIT_PAUSE_MINUTES ?? "30");
+
+// ---------- Cursor CLI fallback chain (blueprint v0.4) ----------
+// Claude Code stays primary. On a Claude limit the loop uses the local Cursor CLI (`agent`, never cloud agents)
+// in the order Hydrogen, Luna, Haiku 5.5, then the stronger set. It goes back to Claude when the reset time passes.
+const AGENT_PRIMARY = process.env.AGENT_PRIMARY ?? "claude";
+function cursorKeyReady(): boolean {
+  if (process.env.CURSOR_FALLBACK === "0" || AGENT_PRIMARY !== "claude") return false;
+  try {
+    const line = readFileSync(".sandcastle/.env", "utf8").split("\n").find((l) => /^\s*CURSOR_API_KEY\s*=/.test(l)) ?? "";
+    return line.replace(/^[^=]*=/, "").trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+const CURSOR_READY = cursorKeyReady();
+function availableCursorModels(): Set<string> {
+  // The list comes from the sandbox image. When it cannot be read, no filter is applied.
+  const r = tryRun("podman", ["run", "--rm", "--env-file", ".sandcastle/.env", "--entrypoint", "agent", IMAGE, "--list-models"]);
+  return r.ok ? parseModelList(r.out) : new Set();
+}
+const IMAGE = process.env.LOOP_IMAGE ?? "localhost/sandcastle:mirage-lens";
+const cursorEffort = (e: string): "low" | "medium" | "high" | "xhigh" => (e === "max" ? "xhigh" : e === "low" || e === "medium" || e === "xhigh" ? e : "high");
+const AVAILABLE_MODELS = CURSOR_READY ? availableCursorModels() : new Set<string>();
+let agentIndex = 0; // 0 = Claude Code. 1.. = position in the fallback list of the current phase.
+let claudeResetAtMs: number | undefined;
+let lastAuthorFamily = modelFamily(CLAUDE_MODEL);
 const REQUIRED_CHECKS = (process.env.REQUIRED_CHECKS ?? "fmt,clippy,test,crap,linux-core").split(",");
 const LABEL = "Sandcastle";
 const SKIP_LABELS = new Set(["loop-failed", "needs-validation", "hardware"]);
@@ -212,46 +238,87 @@ type Outcome = boolean | "waiting" | "blocked";
 // ---------- agent phases ----------
 type RunOptions = Omit<Parameters<sandcastle.Sandbox["run"]>[0], "agent">;
 
-// Run one agent phase. A Claude limit pauses until the reset time (wall clock), then retries the phase.
+// Run one agent phase. Claude Code is primary. A Claude limit changes to the Cursor CLI fallback chain
+// (blueprint v0.4). When every fallback model fails, the loop pauses until the Claude reset, as before.
 async function runPhase(sandbox: sandcastle.Sandbox, options: RunOptions, checkLog = ""): Promise<Awaited<ReturnType<sandcastle.Sandbox["run"]>>> {
   const name = options.name ?? "phase";
   const phase = phaseOfName(name, checkLog);
-  const model = name === "reviewer" ? REVIEW_MODEL : CLAUDE_MODEL;
+  const isReviewer = name === "reviewer";
+  const effort = effortFor(phase);
+  const claudeModel = isReviewer ? REVIEW_MODEL : CLAUDE_MODEL;
+  // The reviewer is a different model than the author during the fallback.
+  const chain = CURSOR_READY ? fallbackChain(cursorEffort(effort), false, AVAILABLE_MODELS) : [];
+  const fallbacks = isReviewer ? chain.filter((id) => modelFamily(id) !== lastAuthorFamily) : chain;
+  let pauses = 0;
   for (let attempt = 1; ; attempt++) {
+    // Go back to Claude when the reset time has passed.
+    if (agentIndex > 0 && claudeResetAtMs !== undefined && Date.now() >= claudeResetAtMs) {
+      console.log("The Claude limit reset time has passed. Go back to Claude Code.");
+      agentIndex = 0;
+      claudeResetAtMs = undefined;
+    }
+    if (agentIndex > fallbacks.length) agentIndex = 0;
+    const onCursor = agentIndex > 0;
+    const model = onCursor ? fallbacks[agentIndex - 1] : claudeModel;
+    const agentName = onCursor ? `Cursor CLI (${model})` : `Claude Code (${model})`;
     const startedAt = new Date().toISOString();
-    console.log(`Phase ${name}: Claude Code (${model}), effort ${effortFor(phase)}, attempt ${attempt}.`);
-    saveStatus(name, `Claude Code (${model})`, startedAt, true);
+    console.log(`Phase ${name}: ${agentName}${onCursor ? "" : `, effort ${effort}`}, attempt ${attempt}.`);
+    saveStatus(name, agentName, startedAt, true);
     let seenSize = -1;
     const beat = setInterval(() => {
       const f = newestLog(name);
       try {
         const size = f ? statSync(f).size : 0;
-        if (size !== seenSize) { seenSize = size; saveStatus(name, `Claude Code (${model})`, startedAt, true); }
-        else saveStatus(name, `Claude Code (${model})`, startedAt, false);
+        if (size !== seenSize) { seenSize = size; saveStatus(name, agentName, startedAt, true); }
+        else saveStatus(name, agentName, startedAt, false);
       } catch { /* next beat */ }
     }, 30_000);
     let failure = "";
+    let stalled = false;
     try {
       const result = await sandbox.run({
         idleTimeoutSeconds: PHASE_IDLE_SECONDS,
         ...options,
-        agent: sandcastle.claudeCode(model, { effort: effortFor(phase) }),
+        agent: onCursor ? sandcastle.cursor(model) : sandcastle.claudeCode(model, { effort }),
       });
-      if (result.commits.length || !CLAUDE_LIMIT.test(logTail(name))) return result;
+      if (onCursor || result.commits.length || !CLAUDE_LIMIT.test(logTail(name))) {
+        if (!isReviewer) lastAuthorFamily = modelFamily(model);
+        return result;
+      }
       failure = logTail(name);
+      stalled = true;
     } catch (error) {
       failure = `${error} ${logTail(name).slice(-600)}`;
-      if (!CLAUDE_LIMIT.test(failure)) throw error;
+      // A Cursor CLI error (limit, login, model not available) moves to the next fallback model.
+      if (!onCursor && !CLAUDE_LIMIT.test(failure)) throw error;
+      stalled = true;
     } finally {
       clearInterval(beat);
       redactLogDir(".sandcastle/logs");
     }
-    const wait = limitWait(failure, Date.now(), LIMIT_PAUSE_MINUTES);
-    console.log(`Claude limit. Pause until ${new Date(wait.untilMs).toISOString()} (${wait.reason}).`);
-    saveStatus("limit-pause", `until ${new Date(wait.untilMs).toISOString()}: ${wait.reason}`, new Date().toISOString(), true);
-    // A planned pause is progress: the health routine must not wake anyone.
-    const keepAlive = setInterval(() => saveStatus("limit-pause", `until ${new Date(wait.untilMs).toISOString()}`, startedAt, true), 60_000);
-    try { await sleepUntil(wait.untilMs); } finally { clearInterval(keepAlive); }
+    if (!stalled) continue;
+    if (!onCursor) {
+      const wait = limitWait(failure, Date.now(), LIMIT_PAUSE_MINUTES);
+      claudeResetAtMs = wait.untilMs;
+      if (fallbacks.length > 0) {
+        agentIndex = 1;
+        console.log(`Claude limit until ${new Date(wait.untilMs).toISOString()} (${wait.reason}). Change to ${`Cursor CLI (${fallbacks[0]})`}.`);
+        continue;
+      }
+    } else if (agentIndex < fallbacks.length) {
+      agentIndex++;
+      console.log(`${agentName} failed in ${name}: ${failure.slice(0, 200)}. Change to Cursor CLI (${fallbacks[agentIndex - 1]}).`);
+      continue;
+    }
+    // No fallback model is left. Pause until the Claude reset (or a fixed pause), then start again with Claude.
+    pauses++;
+    const until = claudeResetAtMs ?? Date.now() + LIMIT_PAUSE_MINUTES * 60_000;
+    console.log(`${onCursor ? "Every fallback model failed. " : ""}Claude limit. Pause until ${new Date(until).toISOString()} (pause ${pauses}).`);
+    saveStatus("limit-pause", `until ${new Date(until).toISOString()}`, new Date().toISOString(), true);
+    const keepAlive = setInterval(() => saveStatus("limit-pause", `until ${new Date(until).toISOString()}`, startedAt, true), 60_000);
+    try { await sleepUntil(until); } finally { clearInterval(keepAlive); }
+    agentIndex = 0;
+    claudeResetAtMs = undefined;
   }
 }
 
@@ -560,6 +627,10 @@ async function main(): Promise<void> {
   let idlePosted = false;
   let done = 0;
   console.log(`Loop ${PROJECT} starts. Repo ${REPO}. Max iterations ${MAX_ITERATIONS}. Workers 1.`);
+  const chainText = CURSOR_READY ? fallbackChain("high", false, AVAILABLE_MODELS).map((m) => `Cursor CLI (${m})`).join(" -> ") : "";
+  console.log(CURSOR_READY
+    ? `Agent chain: Claude Code (${CLAUDE_MODEL}) -> ${chainText}. A Claude limit changes to the Cursor CLI until the reset. Reviewer on Claude Code: ${REVIEW_MODEL}; during the fallback the reviewer is a different model than the author.`
+    : `Agent chain: Claude Code (${CLAUDE_MODEL}). Cursor CLI fallback is off (no CURSOR_API_KEY in .sandcastle/.env, or CURSOR_FALLBACK=0).`);
   while (done < MAX_ITERATIONS) {
     sh("git", ["checkout", "main"]);
     await retry("git pull", () => sh("git", ["pull", "--rebase", "origin", "main"]));
