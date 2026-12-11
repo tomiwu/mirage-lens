@@ -9,6 +9,7 @@ pub mod paint;
 pub mod panel;
 pub mod sink;
 pub mod status;
+pub mod tick;
 pub mod video;
 
 #[cfg(test)]
@@ -20,4 +21,5 @@ pub use paint::{paint_notes, paint_overlay};
 pub use panel::show_task_panel;
 pub use sink::RequestSink;
 pub use status::status_line;
+pub use tick::{FrameTickInput, ViewState, frame_tick};
 pub use video::{upload_frame, video_ui};
