@@ -1,0 +1,55 @@
+{
+  "host": {
+    "os": "macos",
+    "cpu": "Test CPU"
+  },
+  "report": {
+    "preset": "objects",
+    "image_count": 2,
+    "passes": 3,
+    "warmup": 0,
+    "errors": 1,
+    "overall": {
+      "count": 5,
+      "min_ms": 400.0,
+      "median_ms": 600.0,
+      "p95_ms": 800.0,
+      "mean_ms": 600.0,
+      "max_ms": 800.0
+    },
+    "per_image": [
+      {
+        "image": 1,
+        "count": 3,
+        "min_ms": 400.0,
+        "median_ms": 500.0,
+        "p95_ms": 600.0,
+        "mean_ms": 500.0,
+        "max_ms": 600.0
+      },
+      {
+        "image": 2,
+        "count": 2,
+        "min_ms": 700.0,
+        "median_ms": 750.0,
+        "p95_ms": 800.0,
+        "mean_ms": 750.0,
+        "max_ms": 800.0
+      }
+    ],
+    "timeline": [
+      {
+        "second": 0,
+        "median_ms": 550.0
+      },
+      {
+        "second": 1,
+        "median_ms": 650.0
+      },
+      {
+        "second": 2,
+        "median_ms": 600.0
+      }
+    ]
+  }
+}

@@ -1,9 +1,8 @@
 //! The error type of the viewer.
 
+use lens_cli::{ArgsError, CliError};
 use lens_core::config::ConfigError;
-use lens_pipeline::WorkerError;
-
-use crate::args::ArgsError;
+use lens_pipeline::{InferError, WorkerError};
 
 /// Error of the viewer program.
 #[derive(Debug, thiserror::Error)]
@@ -11,6 +10,15 @@ pub enum ViewerError {
     /// The command line is wrong.
     #[error("{0}")]
     Args(#[from] ArgsError),
+    /// The bench cannot read its images.
+    #[error("{0}")]
+    Cli(#[from] CliError),
+    /// The engine failed to load.
+    #[error("{0}")]
+    Engine(#[from] InferError),
+    /// The telemetry check failed.
+    #[error("{0}")]
+    Telemetry(String),
     /// The config file is wrong or missing.
     #[error("config: {0}")]
     Config(#[from] ConfigError),
@@ -58,8 +66,16 @@ mod tests {
                 "the worker thread panicked",
             ),
             (
-                ViewerError::Args(ArgsError::Unknown("--x".into())),
-                "unknown argument: --x",
+                ViewerError::Telemetry("telemetry is on".into()),
+                "telemetry is on",
+            ),
+            (
+                ViewerError::Engine(InferError::NotReady),
+                "engine not ready",
+            ),
+            (
+                ViewerError::Cli(CliError::NoImages),
+                "the images folder holds no PNG or JPEG file",
             ),
         ];
         for (error, text) in cases {

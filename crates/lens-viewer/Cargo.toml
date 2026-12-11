@@ -28,6 +28,11 @@ eframe.workspace = true
 egui.workspace = true
 lens-app.workspace = true
 lens-cactus.workspace = true
+lens-cli.workspace = true
 lens-core.workspace = true
 lens-pipeline.workspace = true
+lens-rtsp.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+image.workspace = true
