@@ -1,15 +1,17 @@
 //! The wiring of the threads: source, slots and worker.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use lens_core::config::Config;
+use lens_core::config::{Camera, Config};
 use lens_pipeline::demo::demo_parts;
 use lens_pipeline::{
-    Clock, Detection, Frame, FrameSource, InferError, Inferer, Latest, Pause, RequestCell,
-    SourceExit, Stats, SystemClock, WorkerHandle, run_source, spawn_worker,
+    Clock, Detection, Frame, FrameSource, InferError, Inferer, Latest, LazySource, Pause,
+    RequestCell, SourceError, SourceExit, Stats, SystemClock, WorkerHandle, failure_text,
+    run_source, spawn_worker,
 };
+use lens_rtsp::{RetryPolicy, RtspSource};
 
 use crate::error::ViewerError;
 
@@ -20,6 +22,7 @@ pub struct Pipeline {
     results: Arc<Latest<Detection>>,
     request: RequestCell,
     stop: Arc<AtomicBool>,
+    source_error: Arc<Mutex<Option<String>>>,
     source: Option<JoinHandle<SourceExit>>,
     worker: Option<WorkerHandle>,
 }
@@ -46,6 +49,23 @@ impl Pipeline {
             .as_ref()
             .map(WorkerHandle::stats)
             .unwrap_or_default()
+    }
+
+    /// The text of the error that stopped the source, if it stopped with one.
+    ///
+    /// The text holds no credential and no URL.
+    pub fn source_error(&self) -> Option<String> {
+        self.source_error.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Wait until the source has stopped with an error. Give up after `limit`. For tests.
+    #[cfg(test)]
+    pub(crate) fn wait_source_error(&self, limit: std::time::Duration) -> Option<String> {
+        let start = std::time::Instant::now();
+        while self.source_error().is_none() && start.elapsed() < limit {
+            std::thread::yield_now();
+        }
+        self.source_error()
     }
 
     /// Stop the source and the worker, and join both threads. A second call does nothing.
@@ -81,6 +101,31 @@ fn stop_worker(handle: Option<WorkerHandle>) -> Result<(), ViewerError> {
 ///
 /// The worker makes the inferer on its own thread. Only that thread calls it.
 pub fn spawn_pipeline<S, I, F>(
+    source: S,
+    factory: F,
+    request: RequestCell,
+    clock: Arc<dyn Clock + Send + Sync>,
+) -> Pipeline
+where
+    S: FrameSource + Send + 'static,
+    I: Inferer,
+    F: FnOnce() -> Result<I, InferError> + Send + 'static,
+{
+    spawn_with_stop(
+        Arc::new(AtomicBool::new(false)),
+        source,
+        factory,
+        request,
+        clock,
+    )
+}
+
+/// Like `spawn_pipeline`, but the caller gives the stop flag.
+///
+/// A source that waits (in a back-off or in a read) must look at the same flag. Then `shutdown`
+/// does not hang.
+pub fn spawn_with_stop<S, I, F>(
+    stop: Arc<AtomicBool>,
     mut source: S,
     factory: F,
     request: RequestCell,
@@ -93,7 +138,7 @@ where
 {
     let frames = Arc::new(Latest::new());
     let results = Arc::new(Latest::new());
-    let stop = Arc::new(AtomicBool::new(false));
+    let source_error = Arc::new(Mutex::new(None));
     let worker = spawn_worker(
         factory,
         Arc::clone(&frames),
@@ -103,26 +148,26 @@ where
     );
     let source = {
         let (frames, stop) = (Arc::clone(&frames), Arc::clone(&stop));
-        std::thread::spawn(move || run_source(&mut source, &frames, &stop))
+        let error = Arc::clone(&source_error);
+        std::thread::spawn(move || record_exit(&error, run_source(&mut source, &frames, &stop)))
     };
     Pipeline {
         frames,
         results,
         request,
         stop,
+        source_error,
         source: Some(source),
         worker: Some(worker),
     }
 }
 
-/// A source that does not exist. It has no value, so nobody can call it.
-#[derive(Debug)]
-enum NoSource {}
-
-impl FrameSource for NoSource {
-    fn next_frame(&mut self) -> Result<Option<Frame>, lens_pipeline::SourceError> {
-        match *self {}
+/// Keep the error text of a failed source for the status line. Give `exit` back.
+fn record_exit(slot: &Mutex<Option<String>>, exit: SourceExit) -> SourceExit {
+    if let Ok(mut text) = slot.lock() {
+        *text = failure_text(&exit);
     }
+    exit
 }
 
 /// An inferer that does not exist. It has no value, so nobody can call it.
@@ -139,25 +184,32 @@ impl Inferer for NoInferer {
     }
 }
 
-/// The live source of the config. The RTSP source (issue #12) is not part of this build yet.
-fn live_source(_config: &Config) -> Result<NoSource, ViewerError> {
-    Err(ViewerError::LiveSourceMissing)
+/// The live source of the camera. It connects on the first read, so on the source thread.
+///
+/// The camera is read-only, and the retry policy makes at most 2 login tries.
+fn live_source(
+    camera: Camera,
+    stop: Arc<AtomicBool>,
+) -> LazySource<RtspSource, impl FnOnce() -> Result<RtspSource, SourceError>> {
+    LazySource::new(move || RtspSource::connect_until(&camera, RetryPolicy::default(), stop))
 }
 
 /// Start the live pipeline: the camera of the config and the real model.
 ///
-/// The build needs the `engine` feature for the real model. Without it, this returns
-/// `ViewerError::NoEngine`.
+/// The window opens at once. The source thread connects to the camera. A failure shows in
+/// `Pipeline::source_error`. The build needs the `engine` feature for the real model. Without it,
+/// this returns `ViewerError::NoEngine`.
 pub fn start_pipeline(config: &Config) -> Result<Pipeline, ViewerError> {
-    crate::engine::factory().and_then(|factory| {
-        live_source(config).map(|source| {
-            spawn_pipeline(
-                source,
-                factory,
-                RequestCell::default(),
-                Arc::new(SystemClock::new()),
-            )
-        })
+    crate::engine::factory().map(|factory| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let source = live_source(config.camera.clone(), Arc::clone(&stop));
+        spawn_with_stop(
+            stop,
+            source,
+            factory,
+            RequestCell::default(),
+            Arc::new(SystemClock::new()),
+        )
     })
 }
 
@@ -295,9 +347,82 @@ mod tests {
         assert!(pipeline.shutdown().is_ok());
     }
 
+    /// A source that waits until the stop flag is set. It is a stand-in for a back-off or a read.
+    struct Waiting(Arc<AtomicBool>);
+
+    impl FrameSource for Waiting {
+        fn next_frame(&mut self) -> Result<Option<Frame>, SourceError> {
+            while !self.0.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            Ok(None)
+        }
+    }
+
+    /// A pipeline on a lazy source that connects with `connect`.
+    fn lazy_pipeline<S: FrameSource + Send + 'static>(
+        stop: Arc<AtomicBool>,
+        connect: impl FnOnce() -> Result<S, SourceError> + Send + 'static,
+    ) -> Pipeline {
+        let clock = clock();
+        let engine = FakeInferer::repeating(RAW, Arc::clone(&clock), 5);
+        let source = LazySource::new(connect);
+        spawn_with_stop(
+            stop,
+            source,
+            move || Ok(engine),
+            RequestCell::default(),
+            clock,
+        )
+    }
+
     #[test]
-    fn the_live_source_is_missing_for_now() {
-        let error = live_source(&config()).unwrap_err();
-        assert!(matches!(error, ViewerError::LiveSourceMissing));
+    fn a_lazy_source_connects_on_the_source_thread_and_frames_reach_the_results() {
+        let seen: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let mut pipeline = lazy_pipeline(Arc::default(), move || {
+            log.lock().unwrap().push(std::thread::current().id());
+            Ok(FakeSource::new(vec![Ok(Some(generated_frame(7, 4, 4)))]))
+        });
+        let Take::Value(detection) = pipeline.results().take_timeout(LIMIT) else {
+            panic!("no result in time");
+        };
+        assert_eq!(detection.frame_id, 7);
+        assert!(pipeline.shutdown().is_ok());
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_ne!(seen[0], std::thread::current().id());
+        assert_eq!(pipeline.source_error(), None);
+    }
+
+    #[test]
+    fn a_failed_source_gives_an_error_text_without_url_or_user_info() {
+        let mut pipeline = lazy_pipeline(Arc::default(), || -> Result<FakeSource, _> {
+            Err(SourceError::AuthRejected)
+        });
+        let text = pipeline.wait_source_error(LIMIT).unwrap();
+        assert!(pipeline.shutdown().is_ok());
+        assert_eq!(text, "source rejected the login");
+        assert!(!text.contains("rtsp://") && !text.contains('@'), "{text}");
+    }
+
+    #[test]
+    fn the_stop_flag_ends_a_source_that_waits() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::clone(&stop);
+        let mut pipeline = lazy_pipeline(stop, move || Ok(Waiting(waiting)));
+        // `shutdown` sets the flag. The source ends and the join returns.
+        assert!(pipeline.shutdown().is_ok());
+        assert_eq!(pipeline.source_error(), None);
+    }
+
+    #[test]
+    fn record_exit_keeps_only_a_failure() {
+        let slot = Mutex::new(None);
+        assert_eq!(record_exit(&slot, SourceExit::Ended), SourceExit::Ended);
+        assert_eq!(*slot.lock().unwrap(), None);
+        let failed = SourceExit::Failed(SourceError::Disconnected);
+        assert_eq!(record_exit(&slot, failed.clone()), failed);
+        assert_eq!(slot.lock().unwrap().as_deref(), Some("source disconnected"));
     }
 }

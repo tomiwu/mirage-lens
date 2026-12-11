@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use lens_core::config::{Camera, Secret};
@@ -339,4 +340,33 @@ fn h265_is_a_decode_error_and_is_not_retried() {
     let info = probe(&camera(port, false)).expect("probe");
     assert_eq!(info.codec, Codec::H265);
     assert_eq!(server.join().expect("server thread"), vec![0, 0]);
+}
+
+#[test]
+fn a_set_stop_flag_ends_the_source() {
+    let (sdp, frames) = encoded_stream(1);
+    let one = [sender_report(), frames].concat();
+    let (port, server) = start_server(vec![streaming(sdp, one, false)]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut source =
+        RtspSource::connect_until(&camera(port, false), RetryPolicy::new(), Arc::clone(&stop))
+            .expect("connect");
+    assert!(source.next_frame().expect("frame").is_some());
+    stop.store(true, Ordering::Release);
+    assert_eq!(source.next_frame(), Ok(None));
+    drop(source);
+    assert_eq!(server.join().expect("server thread"), vec![0]);
+}
+
+#[test]
+fn a_set_stop_flag_ends_the_connect_without_a_wait() {
+    let (port, server) = start_server(vec![rejecting()]);
+    let stop = Arc::new(AtomicBool::new(true));
+    let mut source =
+        RtspSource::connect_until(&camera(port, false), RetryPolicy::new(), stop).expect("connect");
+    assert_eq!(source.next_frame(), Ok(None));
+    drop(source);
+    // The server has no client. Connect to it once, so that its accept ends.
+    drop(TcpStream::connect(("127.0.0.1", port)).expect("client"));
+    assert_eq!(server.join().expect("server thread"), vec![0]);
 }

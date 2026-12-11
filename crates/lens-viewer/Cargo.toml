@@ -19,9 +19,8 @@ path = "src/main.rs"
 default = ["h264"]
 # The real Mirage engine. It needs `libcactus.a`: set CACTUS_LIB_DIR (see scripts/fetch-engine.sh).
 engine = ["lens-cactus/engine"]
-# H.264 decoding of the camera stream. It will forward to `lens-rtsp/h264` when the RTSP source
-# (issue #12) is on `main`.
-h264 = []
+# H.264 decoding of the camera stream. It forwards to `lens-rtsp/h264`.
+h264 = ["lens-rtsp/h264"]
 
 [dependencies]
 eframe.workspace = true

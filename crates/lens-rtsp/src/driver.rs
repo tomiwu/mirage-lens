@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lens_pipeline::{Clock, Frame, FrameSource, SourceError};
 
@@ -53,6 +54,7 @@ pub struct Driver<L: Link> {
     waiter: Box<dyn Waiter>,
     stream: Option<L::Stream>,
     stopped: Option<SourceError>,
+    stop: Arc<AtomicBool>,
     last_id: u64,
 }
 
@@ -73,6 +75,24 @@ impl<L: Link> Driver<L> {
         clock: Arc<dyn Clock>,
         waiter: Box<dyn Waiter>,
     ) -> Result<Self, SourceError> {
+        Self::connect_until(
+            link,
+            policy,
+            clock,
+            waiter,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    /// Like `connect`, but `stop` ends it. When `stop` is set, the driver opens no stream and
+    /// `next_frame` returns `Ok(None)`. The `waiter` and the `link` must end their own waits.
+    pub fn connect_until(
+        link: L,
+        policy: RetryPolicy,
+        clock: Arc<dyn Clock>,
+        waiter: Box<dyn Waiter>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, SourceError> {
         let mut driver = Self {
             link,
             policy,
@@ -80,16 +100,21 @@ impl<L: Link> Driver<L> {
             waiter,
             stream: None,
             stopped: None,
+            stop,
             last_id: 0,
         };
         driver.establish().map(|()| driver)
     }
 
     fn establish(&mut self) -> Result<(), SourceError> {
-        while self.stream.is_none() {
+        while self.stream.is_none() && !self.is_stopped() {
             self.try_open()?;
         }
         Ok(())
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
 
     fn try_open(&mut self) -> Result<(), SourceError> {
@@ -168,11 +193,12 @@ impl<L: Link> Drop for Driver<L> {
 
 impl<L: Link> FrameSource for Driver<L> {
     fn next_frame(&mut self) -> Result<Option<Frame>, SourceError> {
-        loop {
+        while !self.is_stopped() {
             if let Some(frame) = self.step()? {
                 return Ok(Some(frame));
             }
         }
+        Ok(None)
     }
 }
 
@@ -196,6 +222,7 @@ mod tests {
         reads: VecDeque<Result<Option<Picture>, Failure>>,
         opened: u32,
         log: Log,
+        stop_on_read: Option<Arc<AtomicBool>>,
     }
 
     impl Link for FakeLink {
@@ -212,6 +239,9 @@ mod tests {
 
         fn read(&mut self, stream: &mut u32) -> Result<Option<Picture>, Failure> {
             self.log.borrow_mut().push(format!("read {stream}"));
+            if let Some(stop) = &self.stop_on_read {
+                stop.store(true, Ordering::Release);
+            }
             self.reads
                 .pop_front()
                 .unwrap_or_else(|| Err(lost("no more reads")))
@@ -254,6 +284,7 @@ mod tests {
             reads: reads.into(),
             opened: 0,
             log: Rc::clone(&setup.log),
+            stop_on_read: None,
         };
         let driver = Driver::connect(
             link,
@@ -262,6 +293,17 @@ mod tests {
             Box::new(setup.waiter.clone()),
         );
         (driver, setup)
+    }
+
+    fn connect_stopped(stop: &Arc<AtomicBool>, link: FakeLink, setup: &Setup) -> Driver<FakeLink> {
+        Driver::connect_until(
+            link,
+            RetryPolicy::new(),
+            setup.clock.clone(),
+            Box::new(setup.waiter.clone()),
+            Arc::clone(stop),
+        )
+        .unwrap()
     }
 
     fn log(setup: &Setup) -> Vec<String> {
@@ -352,6 +394,46 @@ mod tests {
         assert_eq!(driver.next_frame(), Err(SourceError::AuthRejected));
         assert_eq!(driver.next_frame(), Err(SourceError::AuthRejected));
         assert_eq!(log(&setup), ["open", "read 1", "close 1", "open"]);
+    }
+
+    fn fake_link(setup: &Setup, reads: Vec<Result<Option<Picture>, Failure>>) -> FakeLink {
+        FakeLink {
+            opens: VecDeque::new(),
+            reads: reads.into(),
+            opened: 0,
+            log: Rc::clone(&setup.log),
+            stop_on_read: None,
+        }
+    }
+
+    fn setup() -> Setup {
+        Setup {
+            clock: Arc::new(FakeClock::new(7)),
+            waiter: RecordingWaiter::new(),
+            log: Log::default(),
+        }
+    }
+
+    #[test]
+    fn a_set_stop_flag_opens_no_stream_and_ends_the_source() {
+        let setup = setup();
+        let stop = Arc::new(AtomicBool::new(true));
+        let mut driver = connect_stopped(&stop, fake_link(&setup, vec![]), &setup);
+        assert_eq!(driver.next_frame(), Ok(None));
+        assert_eq!(log(&setup), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stop_in_the_middle_of_a_read_ends_the_source_without_a_new_open() {
+        let setup = setup();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut link = fake_link(&setup, vec![Err(lost("gone"))]);
+        link.stop_on_read = Some(Arc::clone(&stop));
+        let mut driver = connect_stopped(&stop, link, &setup);
+        assert_eq!(driver.next_frame(), Ok(None));
+        assert_eq!(log(&setup), ["open", "read 1", "close 1"]);
+        assert_eq!(driver.next_frame(), Ok(None));
+        assert_eq!(log(&setup), ["open", "read 1", "close 1"]);
     }
 
     #[test]
