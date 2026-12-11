@@ -1,0 +1,33 @@
+[package]
+name = "lens-viewer"
+description = "The mirage-lens window: wiring of the config, the source, the worker and the UI. Needs macOS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mirage-lens"
+path = "src/main.rs"
+
+[features]
+default = ["h264"]
+# The real Mirage engine. It needs `libcactus.a`: set CACTUS_LIB_DIR (see scripts/fetch-engine.sh).
+engine = ["lens-cactus/engine"]
+# H.264 decoding of the camera stream. It will forward to `lens-rtsp/h264` when the RTSP source
+# (issue #12) is on `main`.
+h264 = []
+
+[dependencies]
+eframe.workspace = true
+lens-app.workspace = true
+lens-cactus.workspace = true
+lens-core.workspace = true
+lens-pipeline.workspace = true
+thiserror.workspace = true
+egui.workspace = true
