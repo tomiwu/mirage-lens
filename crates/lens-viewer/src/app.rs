@@ -31,13 +31,14 @@ impl LensApp {
 
     /// Run one tick of the window.
     pub fn tick(&mut self, ui: &mut egui::Ui) {
+        let source_error = self.pipeline.source_error();
         let input = FrameTickInput {
             frames: self.pipeline.frames(),
             results: self.pipeline.results(),
             sink: &self.sink,
             clock: &self.clock,
             stats: self.pipeline.stats(),
-            startup_error: self.startup_error.as_deref(),
+            startup_error: self.startup_error.as_deref().or(source_error.as_deref()),
         };
         frame_tick(ui, &mut self.state, &input);
     }
@@ -65,7 +66,7 @@ mod tests {
     use super::*;
     use crate::pipeline::spawn_pipeline;
     use lens_pipeline::fakes::{FakeClock, FakeInferer, FakeSource, generated_frame};
-    use lens_pipeline::{InferError, RequestCell, Take};
+    use lens_pipeline::{InferError, LazySource, RequestCell, SourceError, Take};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -116,6 +117,23 @@ mod tests {
             "{after:?}"
         );
         app.close();
+    }
+
+    #[test]
+    fn a_source_error_shows_in_the_status_line_and_the_window_stays_open() {
+        let pipeline = spawn_pipeline(
+            LazySource::new(|| -> Result<FakeSource, _> { Err(SourceError::AuthRejected) }),
+            || Ok(FakeInferer::repeating("{}", Arc::new(FakeClock::new(0)), 5)),
+            RequestCell::default(),
+            Arc::new(FakeClock::new(0)),
+        );
+        let mut app = LensApp::new(pipeline, None);
+        assert!(app.pipeline.wait_source_error(LIMIT).is_some());
+        let texts = run_tick(&mut app);
+        assert!(
+            texts.contains(&"error: source rejected the login".to_owned()),
+            "{texts:?}"
+        );
     }
 
     #[test]

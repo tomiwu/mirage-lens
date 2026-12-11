@@ -30,9 +30,6 @@ pub enum ViewerError {
         "built without the engine feature: build with `--features engine` or use scripts/run.sh"
     )]
     NoEngine,
-    /// The live RTSP source is not part of this build yet.
-    #[error("the live RTSP source is not available in this build")]
-    LiveSourceMissing,
     /// The source thread panicked.
     #[error("the source thread panicked")]
     SourcePanicked,
@@ -54,10 +51,6 @@ mod tests {
             (
                 ViewerError::NoEngine,
                 "built without the engine feature: build with `--features engine` or use scripts/run.sh",
-            ),
-            (
-                ViewerError::LiveSourceMissing,
-                "the live RTSP source is not available in this build",
             ),
             (ViewerError::SourcePanicked, "the source thread panicked"),
             (

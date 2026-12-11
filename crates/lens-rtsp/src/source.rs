@@ -2,6 +2,7 @@
 //! in `Driver`.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use lens_core::config::Camera;
 use lens_pipeline::{Clock, Frame, FrameSource, SourceError, SystemClock};
@@ -13,7 +14,8 @@ use crate::driver::{Driver, Link, Picture};
 use crate::h264::H264Decoder;
 use crate::net::{self, Connection, Sample};
 use crate::retry::RetryPolicy;
-use crate::wait::{ThreadWaiter, Waiter};
+use crate::stop::or_stopped;
+use crate::wait::{StopWaiter, ThreadWaiter, Waiter};
 
 /// The size of the length field of each NAL unit that `retina` gives.
 const LENGTH_SIZE: u8 = 4;
@@ -36,6 +38,25 @@ impl RtspSource {
         )
     }
 
+    /// Connect as `connect` does, and let `stop` end the connect and the reads.
+    ///
+    /// When `stop` is set, a wait in the back-off or in a read ends, and `next_frame` returns
+    /// `Ok(None)`.
+    pub fn connect_until(
+        camera: &Camera,
+        policy: RetryPolicy,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, SourceError> {
+        let waiter = StopWaiter::new(ThreadWaiter, Arc::clone(&stop));
+        Self::open(
+            camera,
+            policy,
+            Arc::new(SystemClock::new()),
+            Box::new(waiter),
+            stop,
+        )
+    }
+
     /// Connect with an injected clock and wait.
     pub fn connect_with(
         camera: &Camera,
@@ -43,8 +64,18 @@ impl RtspSource {
         clock: Arc<dyn Clock>,
         waiter: Box<dyn Waiter>,
     ) -> Result<Self, SourceError> {
-        RtspLink::new(camera)
-            .and_then(|link| Driver::connect(link, policy, clock, waiter))
+        Self::open(camera, policy, clock, waiter, Arc::default())
+    }
+
+    fn open(
+        camera: &Camera,
+        policy: RetryPolicy,
+        clock: Arc<dyn Clock>,
+        waiter: Box<dyn Waiter>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, SourceError> {
+        RtspLink::new(camera, Arc::clone(&stop))
+            .and_then(|link| Driver::connect(link, policy, clock, waiter, stop))
             .map(Self)
     }
 }
@@ -60,6 +91,7 @@ struct RtspLink {
     camera: Camera,
     runtime: Runtime,
     decoder: H264Decoder,
+    stop: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for RtspLink {
@@ -72,13 +104,14 @@ impl std::fmt::Debug for RtspLink {
 }
 
 impl RtspLink {
-    fn new(camera: &Camera) -> Result<Self, SourceError> {
+    fn new(camera: &Camera, stop: Arc<AtomicBool>) -> Result<Self, SourceError> {
         let decoder = H264Decoder::new().map_err(Failure::into_error);
         net::runtime().and_then(|runtime| {
             decoder.map(|decoder| Self {
                 camera: camera.clone(),
                 runtime,
                 decoder,
+                stop,
             })
         })
     }
@@ -100,11 +133,14 @@ impl Link for RtspLink {
     type Stream = Connection;
 
     fn open(&mut self) -> Result<Connection, Failure> {
-        self.runtime.block_on(net::open(&self.camera))
+        self.runtime
+            .block_on(or_stopped(&self.stop, net::open(&self.camera)))
     }
 
     fn read(&mut self, connection: &mut Connection) -> Result<Option<Picture>, Failure> {
-        let item = self.runtime.block_on(net::next_item(connection));
+        let item = self
+            .runtime
+            .block_on(or_stopped(&self.stop, net::next_item(connection)));
         item.map(|item| net::sample_of(connection, item))
             .and_then(|sample| sample.map_or(Ok(None), |sample| decode(&mut self.decoder, &sample)))
     }

@@ -10,6 +10,7 @@ pub mod fakes;
 pub mod frame;
 pub mod infer;
 pub mod latest;
+pub mod lazy;
 pub mod source;
 pub mod worker;
 
@@ -17,5 +18,6 @@ pub use clock::{Clock, Pause, SleepPause, SystemClock};
 pub use frame::{Frame, FrameError};
 pub use infer::{Detection, InferError, Inferer, RequestCell};
 pub use latest::{Latest, Take};
+pub use lazy::LazySource;
 pub use source::{FrameSource, SourceError, SourceExit, run_source};
 pub use worker::{Stats, WorkerError, WorkerHandle, spawn_worker};

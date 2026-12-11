@@ -49,7 +49,7 @@ The app supports macOS on Apple silicon only. On Linux, only the core crates bui
 
    Use `scripts/run.sh --config PATH` for another config file.
 
-Status: the live RTSP source is not wired into the window yet. Until it is, the app says "the live RTSP source is not available in this build". `mirage-lens probe-rtsp` already works. It makes one login try and prints the codec and the size of the stream.
+Status: `scripts/run.sh` opens the window with the live camera. The window opens at once. The app connects to the camera in the background. A source error shows in the status line, for example a rejected login after 2 tries or an unsupported codec. The window stays open. Close it to stop the app. The app never tries a rejected login again in a loop. `mirage-lens probe-rtsp` makes one login try and prints the codec and the size of the stream.
 
 ## Tasks
 
