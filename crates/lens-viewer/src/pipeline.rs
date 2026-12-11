@@ -8,8 +8,8 @@ use lens_core::config::{Camera, Config};
 use lens_pipeline::demo::demo_parts;
 use lens_pipeline::{
     Clock, Detection, Frame, FrameSource, InferError, Inferer, Latest, LazySource, Pause,
-    RequestCell, SourceError, SourceExit, Stats, SystemClock, WorkerHandle, failure_text,
-    run_source, spawn_worker,
+    RequestCell, SourceError, SourceExit, Stats, SystemClock, WorkerHandle, run_source,
+    spawn_worker,
 };
 use lens_rtsp::{RetryPolicy, RtspSource};
 
@@ -111,13 +111,7 @@ where
     I: Inferer,
     F: FnOnce() -> Result<I, InferError> + Send + 'static,
 {
-    spawn_with_stop(
-        Arc::new(AtomicBool::new(false)),
-        source,
-        factory,
-        request,
-        clock,
-    )
+    spawn_with_stop(Arc::default(), source, factory, request, clock)
 }
 
 /// Like `spawn_pipeline`, but the caller gives the stop flag.
@@ -165,7 +159,7 @@ where
 /// Keep the error text of a failed source for the status line. Give `exit` back.
 fn record_exit(slot: &Mutex<Option<String>>, exit: SourceExit) -> SourceExit {
     if let Ok(mut text) = slot.lock() {
-        *text = failure_text(&exit);
+        *text = exit.failure_text();
     }
     exit
 }
@@ -348,11 +342,16 @@ mod tests {
     }
 
     /// A source that waits until the stop flag is set. It is a stand-in for a back-off or a read.
-    struct Waiting(Arc<AtomicBool>);
+    /// It sends on `entered` when its wait starts.
+    struct Waiting {
+        stop: Arc<AtomicBool>,
+        entered: std::sync::mpsc::Sender<()>,
+    }
 
     impl FrameSource for Waiting {
         fn next_frame(&mut self) -> Result<Option<Frame>, SourceError> {
-            while !self.0.load(Ordering::Acquire) {
+            let _ = self.entered.send(());
+            while !self.stop.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
             Ok(None)
@@ -409,9 +408,14 @@ mod tests {
     #[test]
     fn the_stop_flag_ends_a_source_that_waits() {
         let stop = Arc::new(AtomicBool::new(false));
-        let waiting = Arc::clone(&stop);
-        let mut pipeline = lazy_pipeline(stop, move || Ok(Waiting(waiting)));
-        // `shutdown` sets the flag. The source ends and the join returns.
+        let (entered, waits) = std::sync::mpsc::channel();
+        let waiting = Waiting {
+            stop: Arc::clone(&stop),
+            entered,
+        };
+        let mut pipeline = lazy_pipeline(stop, move || Ok(waiting));
+        waits.recv_timeout(LIMIT).unwrap();
+        // The source waits now. `shutdown` sets the flag, the source ends and the join returns.
         assert!(pipeline.shutdown().is_ok());
         assert_eq!(pipeline.source_error(), None);
     }

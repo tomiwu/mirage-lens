@@ -40,6 +40,18 @@ pub enum SourceExit {
     Failed(SourceError),
 }
 
+impl SourceExit {
+    /// The text for the status line when the source stopped with an error. Else `None`.
+    ///
+    /// The text is the text of the `SourceError`. The source keeps credentials and URLs out of it.
+    pub fn failure_text(&self) -> Option<String> {
+        match self {
+            Self::Failed(error) => Some(error.to_string()),
+            Self::Ended | Self::Stopped => None,
+        }
+    }
+}
+
 fn step<S: FrameSource + ?Sized>(source: &mut S, slot: &Latest<Frame>) -> ControlFlow<SourceExit> {
     match source.next_frame() {
         Ok(Some(frame)) => {
@@ -161,6 +173,25 @@ mod tests {
         ];
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn failure_text_shows_only_a_failure() {
+        let cases = [
+            (SourceExit::Ended, None),
+            (SourceExit::Stopped, None),
+            (
+                SourceExit::Failed(SourceError::AuthRejected),
+                Some("source rejected the login"),
+            ),
+            (
+                SourceExit::Failed(SourceError::Decode("H.265".into())),
+                Some("decode error: H.265"),
+            ),
+        ];
+        for (exit, text) in cases {
+            assert_eq!(exit.failure_text().as_deref(), text);
         }
     }
 }

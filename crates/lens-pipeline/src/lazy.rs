@@ -1,7 +1,7 @@
 //! A source that connects on the first read, on the thread that reads.
 
 use crate::frame::Frame;
-use crate::source::{FrameSource, SourceError, SourceExit};
+use crate::source::{FrameSource, SourceError};
 
 /// A `FrameSource` that runs `connect` at its first `next_frame`, not when it is made.
 ///
@@ -39,16 +39,6 @@ where
         self.source
             .as_mut()
             .map_or_else(|error| Err(error.clone()), S::next_frame)
-    }
-}
-
-/// The text for the status line when the source stopped with an error. Else `None`.
-///
-/// The text is the text of the `SourceError`. The source keeps credentials and URLs out of it.
-pub fn failure_text(exit: &SourceExit) -> Option<String> {
-    match exit {
-        SourceExit::Failed(error) => Some(error.to_string()),
-        SourceExit::Ended | SourceExit::Stopped => None,
     }
 }
 
@@ -102,24 +92,5 @@ mod tests {
             LazySource::new(|| -> Result<FakeSource, _> { Err(SourceError::AuthRejected) });
         assert_eq!(source.next_frame(), Err(SourceError::AuthRejected));
         assert_eq!(source.next_frame(), Err(SourceError::AuthRejected));
-    }
-
-    #[test]
-    fn failure_text_shows_only_a_failure() {
-        let cases = [
-            (SourceExit::Ended, None),
-            (SourceExit::Stopped, None),
-            (
-                SourceExit::Failed(SourceError::AuthRejected),
-                Some("source rejected the login"),
-            ),
-            (
-                SourceExit::Failed(SourceError::Decode("H.265".into())),
-                Some("decode error: H.265"),
-            ),
-        ];
-        for (exit, text) in cases {
-            assert_eq!(failure_text(&exit).as_deref(), text);
-        }
     }
 }

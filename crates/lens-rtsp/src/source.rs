@@ -48,17 +48,13 @@ impl RtspSource {
         stop: Arc<AtomicBool>,
     ) -> Result<Self, SourceError> {
         let waiter = StopWaiter::new(ThreadWaiter, Arc::clone(&stop));
-        RtspLink::new(camera, Arc::clone(&stop))
-            .and_then(|link| {
-                Driver::connect_until(
-                    link,
-                    policy,
-                    Arc::new(SystemClock::new()),
-                    Box::new(waiter),
-                    stop,
-                )
-            })
-            .map(Self)
+        Self::open(
+            camera,
+            policy,
+            Arc::new(SystemClock::new()),
+            Box::new(waiter),
+            stop,
+        )
     }
 
     /// Connect with an injected clock and wait.
@@ -68,8 +64,18 @@ impl RtspSource {
         clock: Arc<dyn Clock>,
         waiter: Box<dyn Waiter>,
     ) -> Result<Self, SourceError> {
-        RtspLink::new(camera, Arc::new(AtomicBool::new(false)))
-            .and_then(|link| Driver::connect(link, policy, clock, waiter))
+        Self::open(camera, policy, clock, waiter, Arc::default())
+    }
+
+    fn open(
+        camera: &Camera,
+        policy: RetryPolicy,
+        clock: Arc<dyn Clock>,
+        waiter: Box<dyn Waiter>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, SourceError> {
+        RtspLink::new(camera, Arc::clone(&stop))
+            .and_then(|link| Driver::connect(link, policy, clock, waiter, stop))
             .map(Self)
     }
 }
