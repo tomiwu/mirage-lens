@@ -29,6 +29,8 @@ for name in "${packages[@]}"; do cargo_p+=(-p "$name"); done
 echo "== scope: $scope; packages: ${packages[*]}"
 echo "== fmt"
 cargo fmt --all --check
+echo "== fetch-engine selftest"
+scripts/fetch-engine-selftest.sh
 echo "== clippy"
 cargo clippy "${cargo_p[@]}" --all-targets --locked -- -D warnings
 echo "== test"
