@@ -3,6 +3,7 @@
 //! The edge code turns each `retina` error into a `Failure`. These functions then decide what to
 //! do. They need no socket, so a table test covers them.
 
+use lens_core::config::redact_url;
 use lens_pipeline::SourceError;
 
 use crate::retry::{Decision, Event, RetryPolicy};
@@ -42,11 +43,12 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// Make a failure from a class and a message. Only the first line is kept.
+    /// Make a failure from a class and a message. Only the first line is kept, with each URL in
+    /// it redacted.
     pub fn new(kind: SourceErrorKind, message: &str) -> Self {
         Self {
             kind,
-            text: message.lines().next().unwrap_or_default().to_owned(),
+            text: redact_urls(message.lines().next().unwrap_or_default()),
         }
     }
 
@@ -82,6 +84,21 @@ impl Failure {
             SourceError::Other(self.text)
         }
     }
+}
+
+/// Replace each word that holds `://` with the output of `redact_url`. A `retina` error text can
+/// hold the request URL, and its query can hold a password.
+fn redact_urls(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            if word.contains("://") {
+                redact_url(word)
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The retry event for a class of failure.
@@ -137,6 +154,21 @@ mod tests {
         let failure = Failure::from_status(Some(404), "not found\nconn: 192.0.2.7\nmsg: x");
         assert_eq!(failure.text, "not found");
         assert_eq!(Failure::new(SourceErrorKind::Other, "").text, "");
+    }
+
+    #[test]
+    fn failure_redacts_each_url() {
+        let failure = Failure::from_status(
+            Some(200),
+            "DESCRIBE response at rtsp://viewer:s3cret@192.0.2.7/cam?password=s3cret has \
+             unexpected content type text/html",
+        );
+        assert_eq!(
+            failure.text,
+            "DESCRIBE response at rtsp://192.0.2.7/cam?password=*** has unexpected content type \
+             text/html"
+        );
+        assert_eq!(Failure::decode("bad \"x://\"").text, "bad <invalid url>");
     }
 
     #[test]

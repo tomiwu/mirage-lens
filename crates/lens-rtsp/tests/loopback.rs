@@ -231,6 +231,14 @@ fn encoded_stream(count: u16) -> (String, Vec<u8>) {
     (sdp, bytes)
 }
 
+/// An interleaved RTCP sender report on channel 1 for SSRC 1. `retina` gives it as an item that
+/// is not a video frame.
+fn sender_report() -> Vec<u8> {
+    let mut bytes = vec![b'$', 1, 0, 28, 0x80, 200, 0, 6, 0, 0, 0, 1];
+    bytes.extend_from_slice(&[0; 20]);
+    bytes
+}
+
 fn sdp(rtpmap: &str) -> String {
     format!(
         "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=test\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\n\
@@ -280,8 +288,21 @@ fn probe_reads_codec_size_and_rate_from_the_description() {
 }
 
 #[test]
+fn probe_reports_a_camera_without_video_as_a_decode_error() {
+    let audio = "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=test\r\nt=0 0\r\nm=audio 0 RTP/AVP 0\r\n\
+                 a=rtpmap:0 PCMU/8000\r\na=control:track1\r\n";
+    let (port, server) = start_server(vec![streaming(audio.to_owned(), Vec::new(), false)]);
+    assert_eq!(
+        probe(&camera(port, false)),
+        Err(SourceError::Decode("the camera has no video stream".into()))
+    );
+    assert_eq!(server.join().expect("server thread"), vec![0]);
+}
+
+#[test]
 fn source_gives_frames_and_reconnects_after_a_lost_stream() {
-    let (sdp, one) = encoded_stream(1);
+    let (sdp, frames) = encoded_stream(1);
+    let one = [sender_report(), frames].concat();
     let (_, two) = encoded_stream(2);
     let handlers = vec![
         streaming(sdp.clone(), one, true),
