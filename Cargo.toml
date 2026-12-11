@@ -37,6 +37,9 @@ thiserror = "2.0.21"
 toml = "1.2.3"
 url = "2.5.9"
 egui = "0.38.0"
+eframe = "0.38.0"
 egui_kittest = { version = "0.38.0", default-features = false }
+lens-app = { path = "crates/lens-app" }
+lens-cactus = { path = "crates/lens-cactus" }
 lens-core = { path = "crates/lens-core" }
 lens-pipeline = { path = "crates/lens-pipeline" }
