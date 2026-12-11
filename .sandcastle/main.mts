@@ -13,9 +13,9 @@
 import * as sandcastle from "@ai-hero/sandcastle";
 import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, needsReReview, conflictAction, isConflicting, MAX_CONFLICT_FIXES, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
+import { CLAUDE_LIMIT, READY_LABEL, NET_BACKOFF_SECONDS, reviewVerdict, mergeAllowed, needsReReview, conflictAction, isConflicting, MAX_CONFLICT_FIXES, changesAction, reviewFindings, MAX_REVIEW_ROUNDS, MAX_INFRA_RERUNS, classifyCiFailure, effortFor, runIdOf, isTransientNetError, limitWait, phaseOfName, sleepUntil, writeStatus } from "./loop-policy.mts";
 import { installRedactedConsole, redactLogDir } from "./redact.mts";
 
 installRedactedConsole();
@@ -391,6 +391,65 @@ async function fixConflict(branch: string, args: Record<string, string>): Promis
   return branchContainsMain(`origin/${branch}`);
 }
 
+// ---------- changes requested by the reviewer ----------
+// On verdict CHANGES_REQUESTED the loop saves the reviewer findings, runs an implementer "address-review"
+// phase on the same branch, pushes, and runs the reviewer again on the new head. At most 2 rounds per issue.
+const ROUNDS_FILE = join(dirname(STATUS_FILE), `${PROJECT}-review-rounds.json`);
+function reviewRounds(branch: string): number {
+  try {
+    return (JSON.parse(readFileSync(ROUNDS_FILE, "utf8")) as Record<string, number>)[branch] ?? 0;
+  } catch {
+    return 0;
+  }
+}
+function countReviewRound(branch: string): number {
+  let all: Record<string, number> = {};
+  try {
+    all = JSON.parse(readFileSync(ROUNDS_FILE, "utf8")) as Record<string, number>;
+  } catch {
+    all = {};
+  }
+  all[branch] = (all[branch] ?? 0) + 1;
+  writeFileSync(`${ROUNDS_FILE}.new`, JSON.stringify(all));
+  renameSync(`${ROUNDS_FILE}.new`, ROUNDS_FILE);
+  return all[branch];
+}
+const findingsFile = (branch: string): string =>
+  join(dirname(STATUS_FILE), `${PROJECT}-review-findings-${branch.replace(/\//g, "-")}.md`);
+function saveFindings(branch: string): void {
+  writeFileSync(findingsFile(branch), reviewFindings(reviewerLog(branch)) || "The reviewer log is empty.");
+}
+
+/** One address-review round: address the findings, push, then review the new head again. */
+async function addressReview(branch: string, args: Record<string, string>): Promise<void> {
+  const n = countReviewRound(branch);
+  console.log(`Address review round ${n} of ${MAX_REVIEW_ROUNDS} on ${branch}.`);
+  saveFindings(branch);
+  tryRun("git", ["fetch", "origin", branch]);
+  tryRun("git", ["branch", "-f", branch, `origin/${branch}`]);
+  const box = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
+  try {
+    const dir = join(box.worktreePath, ".sandcastle", "context");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "review-findings.md"), readFileSync(findingsFile(branch), "utf8"));
+    await runPhase(box, { name: `address-review-${n}`, maxIterations: 1, promptFile: "./.sandcastle/address-review-prompt.md", promptArgs: args });
+  } finally {
+    await box.close();
+    redactLogDir(".sandcastle/logs");
+  }
+  sh("git", ["push", "origin", branch]);
+  // Review the new head again. The verdict is stored for the new head SHA.
+  const box2 = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
+  try {
+    await runPhase(box2, { name: "reviewer", maxIterations: 1, promptFile: "./.sandcastle/review-prompt.md", promptArgs: args });
+  } finally {
+    await box2.close();
+    redactLogDir(".sandcastle/logs");
+  }
+  recordReview(branch, true);
+  sh("git", ["push", "origin", branch]);
+}
+
 // ---------- GitHub gate on the exact head SHA ----------
 interface CheckRun { name: string; status: string; conclusion: string | null; id: number; details_url: string }
 function checkRuns(sha: string): CheckRun[] {
@@ -613,7 +672,9 @@ async function handleConflict(issue: Issue, branch: string, url: string, args: R
 }
 
 async function gateAndMerge(issue: Issue, branch: string, url: string, args: Record<string, string>): Promise<Outcome> {
-  for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
+  let attempt = 0;
+  // Address-review rounds and conflict fixes do not use up the CI-fixer attempts.
+  for (let step = 0; step < 12 && attempt <= MAX_FIX_ATTEMPTS; step++) {
     // A PR with a conflict gets no CI. Fix the conflict before the CI wait.
     const before = await handleConflict(issue, branch, url, args);
     if (before === "blocked") return "blocked";
@@ -628,6 +689,18 @@ async function gateAndMerge(issue: Issue, branch: string, url: string, args: Rec
           console.log(`CI is green on ${url}, but there is no reviewer verdict for ${sha.slice(0, 8)}. Run the Opus reviewer again.`);
           await reReview(branch, args);
           continue; // The reviewer can add commits. Check CI and the verdict again on the new head.
+        }
+        // The reviewer requested changes for this head: address the findings, then review again.
+        const act = changesAction(readApprovals()[branch], sha, reviewRounds(branch));
+        if (act === "address") {
+          await addressReview(branch, args);
+          continue; // The new head needs CI, and the new verdict decides the next step.
+        }
+        if (act === "exhausted") {
+          console.log(`REVIEW ROUNDS USED UP for ${url}: the reviewer still requests changes after ${MAX_REVIEW_ROUNDS} rounds. Leave the PR open with no label. A person must decide.`);
+          await postEvent("ci_failed", { issue: issue.number, pr: url });
+          saveStatus("blocked", `review changes requested after ${MAX_REVIEW_ROUNDS} rounds on ${url}`, undefined, true);
+          return "blocked";
         }
         console.log(`CI is green on ${url}, but the PR has no ${READY_LABEL} label. Do not merge. Wait for the label.`);
         return "waiting";
@@ -655,12 +728,13 @@ async function gateAndMerge(issue: Issue, branch: string, url: string, args: Rec
     if (gate.state === "timeout") { console.log(`CI wait timed out for ${url}.`); continue; }
     await postEvent("ci_failed", { issue: issue.number, pr: url });
     if (attempt === MAX_FIX_ATTEMPTS) break;
-    console.log(`CI failed (${gate.names.join(", ")}). Run the CI fixer (attempt ${attempt + 1}).`);
+    attempt++;
+    console.log(`CI failed (${gate.names.join(", ")}). Run the CI fixer (attempt ${attempt}).`);
     tryRun("git", ["fetch", "origin", branch]);
     tryRun("git", ["branch", "-f", branch, `origin/${branch}`]);
     const box = await sandcastle.createSandbox({ branch, sandbox: podman(), hooks });
     try {
-      await runPhase(box, { name: `ci-fixer-${attempt + 1}`, maxIterations: 1, promptFile: "./.sandcastle/fix-prompt.md",
+      await runPhase(box, { name: `ci-fixer-${attempt}`, maxIterations: 1, promptFile: "./.sandcastle/fix-prompt.md",
         promptArgs: { ...args, CHECK_LOG: gate.log } }, gate.log);
     } finally {
       await box.close();

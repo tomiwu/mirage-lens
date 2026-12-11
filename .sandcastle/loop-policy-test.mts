@@ -13,6 +13,8 @@ import {
   mergeAllowed,
   needsReReview,
   conflictAction,
+  changesAction,
+  reviewFindings,
   isConflicting,
   reviewVerdict,
   limitWait,
@@ -241,6 +243,15 @@ check("conflict action: first attempt fixes", conflictAction(true, 0) === "fix")
 check("conflict action: second attempt fixes", conflictAction(true, 1) === "fix");
 check("conflict action: after 2 attempts blocker", conflictAction(true, 2) === "blocker");
 check("conflict action: no conflict", conflictAction(false, 0) === "none");
+
+check("changes: stored changes for this head, no round yet -> address", changesAction({ verdict: "changes", sha: "abc" }, "abc", 0) === "address");
+check("changes: one round done -> address", changesAction({ verdict: "changes", sha: "abc" }, "abc", 1) === "address");
+check("changes: two rounds done -> exhausted", changesAction({ verdict: "changes", sha: "abc" }, "abc", 2) === "exhausted");
+check("changes: approved -> none", changesAction({ verdict: "approved", sha: "abc" }, "abc", 0) === "none");
+check("changes: stale verdict for an older head -> none", changesAction({ verdict: "changes", sha: "old" }, "abc", 0) === "none");
+check("changes: no stored verdict -> none", changesAction(undefined, "abc", 0) === "none");
+check("findings: keeps the tail", reviewFindings("a".repeat(50) + "END", 10).endsWith("END"));
+check("findings: strips colour codes", reviewFindings("\u001b[31mred\u001b[0m") === "red");
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
