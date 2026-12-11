@@ -121,7 +121,6 @@ impl Rig {
         self.clock.advance(after_ms);
         self.go.send(()).expect("source is alive");
         self.made += 1;
-        // The source asks for the next frame only after it put this one in the slot.
         assert_eq!(self.ready.recv_timeout(LIMIT), Ok(self.made));
     }
 
@@ -145,8 +144,17 @@ impl Rig {
         output.shapes.into_iter().map(|c| c.shape).collect()
     }
 
-    /// Wait for the next result. Put it back for the UI.
-    fn wait_for_result(&self) -> Detection {
+    /// Start run 1 on frame 1 and keep the model blocked. Put frame 2 in the slot, and show it.
+    fn start_run_and_show_video(&mut self) {
+        self.next_frame(0);
+        assert_eq!(self.entered.recv_timeout(LIMIT), Ok(1), "the model starts");
+        self.next_frame(0);
+        assert_eq!(images(&self.tick()), 1);
+    }
+
+    /// Let the blocked model go on. Wait for its result, and put it back for the next tick.
+    fn release_model(&self) -> Detection {
+        self.release.send(()).expect("release");
         let Take::Value(detection) = self.results.take_timeout(LIMIT) else {
             panic!("no result in time");
         };
@@ -189,22 +197,6 @@ fn status(shapes: &[Shape]) -> String {
         .into_iter()
         .find(|text| text.starts_with("result age") || text.starts_with("waiting for the first"))
         .expect("a status line")
-}
-
-impl Rig {
-    /// Start run 1 on frame 1 and keep the model blocked. Put frame 2 in the slot, and show it.
-    fn start_run_and_show_video(&mut self) {
-        self.next_frame(0);
-        assert_eq!(self.entered.recv_timeout(LIMIT), Ok(1), "the model starts");
-        self.next_frame(0);
-        assert_eq!(images(&self.tick()), 1);
-    }
-
-    /// Let the blocked model go on. Wait for its result. The result stays for the next tick.
-    fn release_model(&self) -> Detection {
-        self.release.send(()).expect("release");
-        self.wait_for_result()
-    }
 }
 
 #[test]

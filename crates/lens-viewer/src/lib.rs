@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn live_mode_reads_the_config_and_needs_the_engine() {
+    fn live_mode_reads_the_config() {
         let demo = || -> Pipeline { unreachable!("not the demo") };
         let open = |_: Pipeline, _: Option<String>| Ok(());
         let missing = cli("--config /nonexistent/lens.toml");

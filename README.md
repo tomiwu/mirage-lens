@@ -22,7 +22,7 @@ cargo run --release -p lens-viewer -- --demo
 
 The demo shows a generated video (a moving bar, 25 frames a second). A fake model puts recorded Mirage outputs on top of it. Each fake run takes about 150 ms. You can click in the side panel, but the fake model does not read the options. It replays the same 13 recorded outputs in a loop.
 
-Use macOS on Apple silicon. The window code builds on macOS only.
+The app supports macOS on Apple silicon only. On Linux, only the core crates build and test.
 
 ## Run with a camera
 
@@ -65,7 +65,7 @@ The side panel builds the task for Mirage. A change applies to the next model ru
 | Mask format | Engine default, largest polygon, merged polygon, all polygons, bitmap. |
 | Draw toggles | Show or hide boxes, masks, points, text lines, relations, reasoning, scene notes and form answers. |
 
-Mirage does not answer free text questions. It reads Latin letters only. Its scores are not calibrated. The overlay shows the output as it is. The status line shows the age of the result, the inference time, the number of dropped frames and the video frame rate. The overlay fades one second after the result gets old.
+Mirage does not answer free text questions. It reads Latin letters only. Its scores are not calibrated. The overlay shows the output as it is. The status line shows the age of the result, the inference time, the number of dropped frames and the video frame rate. The overlay starts to fade when the result is 1 s old. It is gone when the result is 2 s old.
 
 ## Troubleshooting
 
