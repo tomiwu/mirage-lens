@@ -36,6 +36,8 @@ else
 fi
 
 mkdir -p "$dest"
+# The export lines must hold absolute paths: the cactus-sys build script runs in another directory.
+dest="$(cd "$dest" && pwd)"
 tmp="$(mktemp -d "$dest/.fetch.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -65,5 +67,5 @@ fetch libcactus.a "$lib_url/libcactus.a" "$SHA_LIB"
 fetch cactus.h "$lib_url/cactus.h" "$SHA_HEADER"
 fetch mirage.cact "$weights_url/mirage.cact" "$SHA_WEIGHTS"
 
-echo "export CACTUS_LIB_DIR=$dest"
-echo "export LENS_WEIGHTS=$dest/mirage.cact"
+printf 'export CACTUS_LIB_DIR=%q\n' "$dest"
+printf 'export LENS_WEIGHTS=%q\n' "$dest/mirage.cact"

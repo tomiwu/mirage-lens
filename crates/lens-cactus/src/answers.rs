@@ -30,11 +30,11 @@ pub fn answer_entry(
 ) -> Option<(String, Value)> {
     let mut answer = Map::new();
     answer.insert("value".to_owned(), value?);
-    probability.map(|p| answer.insert("probability".to_owned(), json!(p)));
-    (!probabilities.is_empty()).then(|| {
+    answer.extend(probability.map(|p| ("probability".to_owned(), json!(p))));
+    answer.extend((!probabilities.is_empty()).then(|| {
         let table = probabilities.iter().map(|(k, p)| (k.clone(), json!(p)));
-        answer.insert("probabilities".to_owned(), Value::Object(table.collect()))
-    });
+        ("probabilities".to_owned(), Value::Object(table.collect()))
+    }));
     Some((name.to_owned(), Value::Object(answer)))
 }
 

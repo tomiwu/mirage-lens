@@ -7,8 +7,8 @@
 
 use std::fmt;
 
+use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
 
 /// A receiver of typed form fields. Each method adds one field.
 pub trait FormSink: Sized {
@@ -23,7 +23,7 @@ pub trait FormSink: Sized {
 }
 
 /// The spec of one field. The keys are the ones that the engine reads.
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Spec {
     Choice {
@@ -38,7 +38,7 @@ enum Spec {
 }
 
 /// A field with a number or text value.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(untagged)]
 enum Plain {
     Count {
@@ -181,21 +181,8 @@ mod tests {
     }
 
     #[test]
-    fn spec_round_trips_through_serde() -> Result<(), serde_json::Error> {
-        let spec = Spec::Plain(Plain::Count {
-            minimum: 1,
-            maximum: 2,
-        });
-        let json = serde_json::to_string(&spec)?;
-        assert_eq!(serde_json::from_str::<Spec>(&json)?, spec);
-        let fields: Result<Fields, _> = serde_json::from_str("7");
-        assert_eq!(
-            fields
-                .map_err(|e| e.to_string())
-                .err()
-                .map(|e| e.contains("a map")),
-            Some(true)
-        );
-        Ok(())
+    fn a_form_that_is_not_a_map_says_what_it_expects() {
+        let error = apply_form(Log::default(), "7").err().map(|e| e.to_string());
+        assert!(error.is_some_and(|e| e.contains("a map of form fields")));
     }
 }

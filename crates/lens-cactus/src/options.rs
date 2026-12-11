@@ -111,7 +111,7 @@ pub fn apply_options<K: OptionSink>(sink: K, json: &str) -> Result<K, serde_json
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lens_core::task::{Field, MaskFormat, Preset, Section, TaskOptions};
+    use lens_core::task::{Field, Preset, Section, TaskOptions};
 
     /// A sink that writes each call as `name=value` text.
     #[derive(Debug, Default)]
@@ -241,7 +241,6 @@ mod tests {
         assert_eq!(log[3], "conf=0.4");
         assert_eq!(log[4], "language=fr");
         assert_eq!(log[5], r#"keywords=["door"]"#);
-        let _ = MaskFormat::Bitmap;
         Ok(())
     }
 }

@@ -27,6 +27,10 @@ for name in libcactus.a cactus.h mirage.cact; do
 done
 echo "$out" | grep -qx "export CACTUS_LIB_DIR=$dest" || fail "good case: no export line"
 
+# Relative case: a relative --dest gives absolute export lines.
+out="$(cd "$work" && "$fetch" --base-url "file://$src" --dest rel)" || fail "relative case exited non-zero"
+echo "$out" | grep -qx "export CACTUS_LIB_DIR=$work/rel" || fail "relative case: export line is not absolute"
+
 # Skip case: the checksum matches, so the script does not need the source.
 rm -rf "$src.gone"; mv "$src" "$src.gone"
 out="$("$fetch" --base-url "file://$src" --dest "$dest")" || fail "skip case exited non-zero"
