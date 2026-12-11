@@ -1,6 +1,6 @@
 [package]
 name = "lens-rtsp"
-description = "RTSP source of mirage-lens: pure helpers (retry policy, Annex B, YUV to RGB, stream info)."
+description = "RTSP source of mirage-lens: RtspSource (retina + openh264), probe and the pure helpers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["h264"]
+h264 = ["dep:openh264"]
+
 [dependencies]
 lens-core.workspace = true
 lens-pipeline.workspace = true
 thiserror.workspace = true
+url.workspace = true
+retina.workspace = true
+tokio.workspace = true
+futures-util = "0.3"
+openh264 = { workspace = true, optional = true }
