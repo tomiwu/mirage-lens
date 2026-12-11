@@ -14,6 +14,10 @@ import {
   needsReReview,
   conflictAction,
   changesAction,
+  fallbackChain,
+  reviewerFallback,
+  modelFamily,
+  parseModelList,
   reviewFindings,
   isConflicting,
   reviewVerdict,
@@ -252,6 +256,24 @@ check("changes: stale verdict for an older head -> none", changesAction({ verdic
 check("changes: no stored verdict -> none", changesAction(undefined, "abc", 0) === "none");
 check("findings: keeps the tail", reviewFindings("a".repeat(50) + "END", 10).endsWith("END"));
 check("findings: strips colour codes", reviewFindings("\u001b[31mred\u001b[0m") === "red");
+
+const ALL = new Set(["gemini-4-hydrogen-high", "gpt-6-luna-high", "claude-haiku-5-5-high", "gemini-4-neon-high", "gpt-6.1-sol-high", "claude-sonnet-5-5-high", "claude-opus-5-5-high"]);
+const fbChain = fallbackChain("high", false, ALL);
+check("chain: order is Hydrogen, Luna, Haiku, Neon, Sol, Sonnet, Opus", fbChain.join(",") === "gemini-4-hydrogen-high,gpt-6-luna-high,claude-haiku-5-5-high,gemini-4-neon-high,gpt-6.1-sol-high,claude-sonnet-5-5-high,claude-opus-5-5-high");
+check("chain: stronger reasoning starts at the strong set", fallbackChain("high", true, ALL).join(",") === "gemini-4-neon-high,gpt-6.1-sol-high,claude-sonnet-5-5-high,claude-opus-5-5-high");
+check("chain: no composer, no grok, no -fast", !fbChain.some((id) => /composer|grok|-fast/.test(id)));
+check("chain: effort is part of the id", fallbackChain("medium", false)[0] === "gemini-4-hydrogen-medium");
+check("chain: a model missing from the list is skipped", fallbackChain("high", false, new Set(["gpt-6-luna-high"])).join(",") === "gpt-6-luna-high");
+check("reviewer: differs from a Hydrogen author", reviewerFallback(fbChain, "gemini-4-hydrogen") === "gpt-6-luna-high");
+check("reviewer: differs from a Luna author", reviewerFallback(fbChain, "gpt-6-luna") === "gemini-4-hydrogen-high");
+check("reviewer: skips the author's family in the middle", reviewerFallback(["claude-haiku-5-5-high", "gemini-4-neon-high"], "claude-haiku-5-5") === "gemini-4-neon-high");
+check("reviewer: none when every model is the author's family", reviewerFallback(["gpt-6-luna-high"], "gpt-6-luna") === undefined);
+check("family: Claude Code opus alias", modelFamily("opus") === "claude-opus-5-5");
+check("family: Claude Code sonnet id", modelFamily("claude-sonnet-5-5") === "claude-sonnet-5-5");
+check("family: cursor id with effort", modelFamily("claude-haiku-5-5-high") === "claude-haiku-5-5");
+check("family: dotted id", modelFamily("gpt-6.1-sol-high") === "gpt-6.1-sol");
+const listed = parseModelList("Available models\n\nauto - Auto (default)\ngemini-4-hydrogen-high - Gemini 4 Hydrogen High\ngpt-6.1-sol-low - GPT-6.1 Sol Low\n");
+check("list: parses ids", listed.has("gemini-4-hydrogen-high") && listed.has("gpt-6.1-sol-low") && listed.has("auto") && listed.size === 3);
 
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);

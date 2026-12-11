@@ -61,6 +61,8 @@ git config --local credential.https://github.com.helper '!gh auth git-credential
 git config --local user.name >/dev/null 2>&1 || git config --local user.name "Tomasz Wu"
 git config --local user.email >/dev/null 2>&1 || git config --local user.email "tomiwu@users.noreply.github.com"
 export PROJECT="$NAME" GH_REPO="tomiwu/${NAME}" STATUS_FILE="$STATE/${NAME}-loop.status.json"
+export AGENT_PRIMARY="${AGENT_PRIMARY:-claude}"
+export CURSOR_FALLBACK="${CURSOR_FALLBACK:-1}"
 LOG="$STATE/${NAME}-loop.log"
 echo "=== start $(date -Is) ===" >>"$LOG"
 setsid nohup bash -c "cd '$DIR' && exec '$DIR/.sandcastle/node_modules/.bin/tsx' .sandcastle/main.mts" >>"$LOG" 2>&1 9>&- &

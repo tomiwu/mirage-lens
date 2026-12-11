@@ -362,3 +362,64 @@ export function reviewFindings(log: string, max = 12000): string {
   const clean = log.replace(/\x1b\[[0-9;]*m/g, "").trim();
   return clean.length > max ? clean.slice(-max) : clean;
 }
+
+// ---------- Cursor CLI fallback chain (blueprint v0.4) ----------
+export type CursorEffort = "low" | "medium" | "high" | "xhigh";
+
+export interface FallbackModel {
+  /** Model family without the effort suffix. */
+  family: string;
+  tier: "cheap" | "strong";
+}
+
+/** Fallback order: Hydrogen, then Luna, then Haiku 5.5, then the stronger set. */
+export const FALLBACK_MODELS: readonly FallbackModel[] = [
+  { family: "gemini-4-hydrogen", tier: "cheap" },
+  { family: "gpt-6-luna", tier: "cheap" },
+  { family: "claude-haiku-5-5", tier: "cheap" },
+  { family: "gemini-4-neon", tier: "strong" },
+  { family: "gpt-6.1-sol", tier: "strong" },
+  { family: "claude-sonnet-5-5", tier: "strong" },
+  { family: "claude-opus-5-5", tier: "strong" },
+];
+
+/** The Cursor CLI model id for a family and an effort. Never a -fast id. */
+export const cursorModelId = (family: string, effort: CursorEffort): string => `${family}-${effort}`;
+
+/** The family of a Cursor model id or a Claude Code model name, for the "reviewer differs" rule. */
+export function modelFamily(id: string): string {
+  const m = FALLBACK_MODELS.find((f) => id === f.family || id.startsWith(`${f.family}-`));
+  if (m) return m.family;
+  if (/opus/i.test(id)) return "claude-opus-5-5";
+  if (/sonnet/i.test(id)) return "claude-sonnet-5-5";
+  if (/haiku/i.test(id)) return "claude-haiku-5-5";
+  return id;
+}
+
+/**
+ * The fallback models to try, in order. A phase that needs stronger reasoning starts at the strong set.
+ * `available` is the set of ids from `agent --list-models`; when it is empty, no filter is applied.
+ */
+export function fallbackChain(effort: CursorEffort, stronger: boolean, available: ReadonlySet<string> = new Set()): string[] {
+  return FALLBACK_MODELS.filter((m) => !stronger || m.tier === "strong")
+    .map((m) => cursorModelId(m.family, effort))
+    .filter((id) => available.size === 0 || available.has(id));
+}
+
+/**
+ * The reviewer model during the fallback: the first model of the chain whose family differs from the
+ * author's family. Undefined when no such model exists.
+ */
+export function reviewerFallback(chain: readonly string[], authorFamily: string): string | undefined {
+  return chain.find((id) => modelFamily(id) !== authorFamily);
+}
+
+/** Parse the ids from the output of `agent --list-models`. */
+export function parseModelList(text: string): Set<string> {
+  const ids = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*([a-z0-9][a-z0-9.\-]*)\s+-\s+/i.exec(line);
+    if (m) ids.add(m[1]);
+  }
+  return ids;
+}
