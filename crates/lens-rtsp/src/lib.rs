@@ -1,9 +1,8 @@
 //! RTSP source of mirage-lens.
 //!
 //! The pure logic sits in `retry`, `classify`, `describe`, `driver`, `annexb`, `yuv` and `stream`.
-//! The network edge (`net`, `probe`, `source`, `h264`) is thin. The camera is read-only: the client
-//! sends no write method and no `SET_PARAMETER` with a body. A keepalive with no body is allowed.
-//! See `net` for the RTSP methods that it sends.
+//! The network edge (`net`, `probe`, `source`, `h264`) is thin. The camera is read-only: see `net`
+//! for the RTSP methods that the client sends and for the rule.
 
 pub mod annexb;
 pub mod classify;
