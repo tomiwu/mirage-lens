@@ -14,12 +14,12 @@ impl Planes<'_> {
     /// Append the RGB pixels of one row.
     fn push_row(&self, out: &mut Vec<u8>, row: usize, width: usize) {
         let y_row = row * self.strides.0;
-        let chroma_row = (row / 2) * self.strides.1;
+        let u_row = (row / 2) * self.strides.1;
         let v_row = (row / 2) * self.strides.2;
         for col in 0..width {
             let rgb = yuv_to_rgb(
                 self.y[y_row + col],
-                self.u[chroma_row + col / 2],
+                self.u[u_row + col / 2],
                 self.v[v_row + col / 2],
             );
             out.extend_from_slice(&rgb);
@@ -117,34 +117,21 @@ mod tests {
     ];
 
     #[test]
-    fn converts_known_pixels() {
-        let cases = [
-            (PIXELS[0], BLACK),
-            (PIXELS[1], WHITE),
-            (PIXELS[2], GREY),
-            (PIXELS[3], RED),
-        ];
-        for ((y, u, v), expected) in cases {
-            assert_eq!(yuv_to_rgb(y, u, v), expected, "yuv {y} {u} {v}");
-        }
-    }
-
-    #[test]
     fn clamps_out_of_range_values() {
         assert_eq!(yuv_to_rgb(0, 128, 128), BLACK);
         assert_eq!(yuv_to_rgb(255, 128, 128), WHITE);
     }
 
     /// A 4x2 image: each 2x2 block shares one chroma sample.
-    /// The left block is neutral: black on the top row, white on the bottom row.
+    /// The left block is neutral: black and white on the top row, mid grey on the bottom row.
     /// The right block is red.
     #[test]
     fn converts_a_4x2_image() {
-        let y = [16, 16, 81, 81, 235, 235, 81, 81];
+        let y = [16, 235, 81, 81, 126, 126, 81, 81];
         let u = [128, 90];
         let v = [128, 240];
         let out = yuv420_to_rgb(&y, &u, &v, (4, 2, 2), 4, 2).unwrap();
-        let expected = [BLACK, BLACK, RED, RED, WHITE, WHITE, RED, RED].concat();
+        let expected = [BLACK, WHITE, RED, RED, GREY, GREY, RED, RED].concat();
         assert_eq!(out, expected);
     }
 

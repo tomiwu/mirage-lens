@@ -69,8 +69,9 @@ impl RetryPolicy {
     }
 
     /// Record that frames now flow. `now_ms` is the injected clock value.
+    /// A second call before the next failure keeps the first time.
     pub fn mark_streaming(&mut self, now_ms: u64) {
-        self.streaming_since = Some(now_ms);
+        self.streaming_since.get_or_insert(now_ms);
     }
 
     /// Record a failure and decide what to do.
@@ -194,6 +195,16 @@ mod tests {
             policy.next(Event::Failed, 10 * STABLE_STREAM_MS),
             retry(2_000)
         );
+    }
+
+    #[test]
+    fn a_mark_on_each_frame_keeps_the_first_time() {
+        let mut policy = RetryPolicy::new();
+        policy.next(Event::Failed, 0);
+        for frame_ms in (0..=STABLE_STREAM_MS).step_by(1_000) {
+            policy.mark_streaming(frame_ms);
+        }
+        assert_eq!(policy.next(Event::Failed, STABLE_STREAM_MS), retry(1_000));
     }
 
     #[test]
