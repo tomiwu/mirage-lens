@@ -1,0 +1,17 @@
+[package]
+name = "lens-rtsp"
+description = "RTSP source of mirage-lens: pure helpers (retry policy, Annex B, YUV to RGB, stream info)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lens-core.workspace = true
+lens-pipeline.workspace = true
+thiserror.workspace = true
